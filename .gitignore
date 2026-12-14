@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Salidas del scraper (se regeneran con scraper/*.py)
+data/*.sqlite
+data/*.sqlite-journal
+data/*.csv
+
+# Compilacion de Flet
+app/build/
+app/src/.flet/
+build/
+dist/
+
+# Sistema
+.DS_Store
+Thumbs.db

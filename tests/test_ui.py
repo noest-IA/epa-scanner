@@ -1,0 +1,283 @@
+﻿#!/usr/bin/env python3
+"""Prueba de humo de la interfaz, sin Flutter ni camara real.
+
+Construye todos los controles de Flet (que validan sus propios tipos al
+crearse) y ejercita el flujo camara / voz / teclado / vincular contra una base
+temporal, usando dobles de prueba para la camara y el reconocedor de voz.
+
+Ejecutar:  python tests/test_ui.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "app" / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import flet as ft  # noqa: E402
+
+import main as app_module  # noqa: E402
+from test_lookup import build_fixture  # noqa: E402
+
+
+class FakePage:
+    """Superficie minima de ft.Page que usa la app."""
+
+    def __init__(self) -> None:
+        self.title = ""
+        self.padding = 0
+        self.scroll = None
+        self.horizontal_alignment = None
+        self.theme_mode = None
+        self.theme = None
+        self.dark_theme = None
+        self.bgcolor = None
+        self.services: list = []
+        self.controls: list = []
+        self.dialogs: list = []
+        self.updates = 0
+
+    def add(self, *controls) -> None:
+        self.controls.extend(controls)
+
+    def update(self) -> None:
+        self.updates += 1
+
+    def run_task(self, handler, *args, **kwargs):
+        return asyncio.get_running_loop().create_task(handler(*args, **kwargs))
+
+    def show_dialog(self, dialog) -> None:
+        dialog.open = True
+        self.dialogs.append(dialog)
+
+    def pop_dialog(self):
+        if not self.dialogs:
+            return None
+        dialog = self.dialogs.pop()
+        dialog.open = False
+        return dialog
+
+
+class FakeScanner(ft.Column):
+    """Sustituye al control nativo: solo anota start/stop/torch."""
+
+    def __init__(self, on_detect=None, **kwargs) -> None:
+        super().__init__(controls=[], **kwargs)
+        self.on_detect = on_detect
+        self.started = 0
+        self.stopped = 0
+        self.torch_state = "off"
+
+    async def start(self) -> None:
+        self.started += 1
+
+    async def stop(self) -> None:
+        self.stopped += 1
+
+    async def torch(self) -> str:
+        self.torch_state = "on" if self.torch_state == "off" else "off"
+        return self.torch_state
+
+
+class FakeStt:
+    """Sustituye a flet_stt.FletStt: devuelve una frase fija."""
+
+    def __init__(self, said: str = "", fail: str = "") -> None:
+        self.said = said
+        self.fail = fail
+        self.ready = 0
+
+    async def initialize(self) -> bool:
+        self.ready += 1
+        return True
+
+    async def recognize_once(self, **_options):
+        if self.fail:
+            raise app_module.flet_stt.SttError(self.fail)
+        return self.said
+
+
+def main() -> int:
+    failures = 0
+
+    def check(name: str, condition, detail="") -> None:
+        nonlocal failures
+        ok = bool(condition)
+        print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  ({detail})" if detail else ""))
+        if not ok:
+            failures += 1
+
+    def eq(name: str, got, expected) -> None:
+        nonlocal failures
+        ok = got == expected
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {got!r}")
+        if not ok:
+            print(f"      esperado: {expected!r}")
+            failures += 1
+
+    # --- normalizacion de lo que entrega el lector nativo ---------------- #
+    eq("lector entrega JSON",
+       app_module.parse_detection(json.dumps({"code": "7591234567890", "format": "ean13"})),
+       ("7591234567890", "ean13"))
+    eq("lector entrega dict",
+       app_module.parse_detection({"code": " 2432348 ", "format": "code128"}),
+       ("2432348", "code128"))
+    eq("lector entrega texto plano",
+       app_module.parse_detection("VE-2432348"), ("VE-2432348", ""))
+    eq("lector entrega nada", app_module.parse_detection(None), ("", ""))
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / "fixture.sqlite"
+        build_fixture(db)
+        app_module.DB_PATH = db
+
+        # --- sin camara ni voz (escritorio) ------------------------------ #
+        app_module.HAS_SCANNER = False
+        app_module.HAS_VOICE = False
+        app_module.ScanView = None
+
+        page = FakePage()
+        app = app_module.EpaScanner(page)
+        app.build()
+        check("UI agregada a la pagina", len(page.controls) == 1)
+        check("sin camara no hay vista de escaneo", app.scanner is None)
+        check("linterna oculta sin camara", not app.torch_button.visible)
+
+        async def run() -> None:
+            await app.start()
+            check("stats poblado", "Venezuela" in app.stats.value, app.stats.value)
+            check("sin camara sugiere teclado", "micrófono" in app.status.value,
+                  app.status.value)
+            check("microfono deshabilitado sin voz",
+                  app.mic.icon == ft.Icons.MIC_OFF, app.mic.tooltip)
+
+            # teclado: se escribe solo el numero, como en la ficha
+            await app._handle_code("2432348", "teclado", force=True)
+            check("tarjeta visible", app.result_card.visible)
+            check("codigo VE encontrado por su numero",
+                  "VE-2432348" in app.result_meta.value, app.result_meta.value)
+            check("precio en dolares", app.result_price.value == "$35.90",
+                  app.result_price.value)
+            check("panel de resultado abierto", len(page.dialogs) == 1)
+            check("uno de recientes", len(app.history.controls) == 1)
+
+            app._close_sheet()
+            check("panel de resultado cerrado", len(page.dialogs) == 0)
+
+            # codigo de fabricante desconocido -> flujo vincular
+            await app._handle_code("7501234567890", "camara", force=True)
+            check("panel vincular visible", app.link_panel.visible)
+            check("codigo pendiente guardado", app._pending_code == "7501234567890")
+
+            app.search_field.value = "taladro"
+            app._on_search(SimpleNamespace(control=app.search_field))
+            check("candidatos listados", len(app.candidates.controls) >= 1,
+                  f"{len(app.candidates.controls)}")
+
+            chosen = app.catalog.search("100024880")[0]
+            app._link(chosen)
+            check("vinculo guardado", app.catalog.resolve("7501234567890") is not None)
+            check("vinculos en stats", "1 vínculos" in app.stats.value, app.stats.value)
+            check("panel cerrado tras vincular", not app.link_panel.visible)
+
+            # voz: se dicta digito por digito
+            stt = FakeStt(said="dos cuatro tres dos tres cuatro ocho")
+            app_module.flet_stt = SimpleNamespace(FletStt=lambda: stt,
+                                                  SttError=RuntimeError)
+            app_module.HAS_VOICE = True
+            await app._init_voice()
+            check("voz inicializada", app.stt is stt and stt.ready == 1)
+
+            await app._listen()
+            check("dictado escribe el numero", app.field.value == "2432348",
+                  app.field.value)
+            check("dictado encuentra el articulo",
+                  "VE-2432348" in app.result_meta.value, app.result_meta.value)
+            check("microfono vuelve a su icono", app.mic.icon == ft.Icons.MIC)
+
+            # voz sin numeros: avisa y no rompe
+            app.stt = FakeStt(said="no tengo idea")
+            await app._listen()
+            check("dictado sin numeros avisa", "No entendí" in app.status.value,
+                  app.status.value)
+
+            app.stt = FakeStt(fail="no_result")
+            await app._listen()
+            check("dictado sin resultado avisa", "No se escuchó" in app.status.value,
+                  app.status.value)
+
+            if app.catalog is not None:
+                app.catalog.close()
+
+        loop.run_until_complete(run())
+        check("la pagina se refresca", page.updates > 0, f"{page.updates} updates")
+
+        # --- con camara (doble de prueba del control nativo) ------------- #
+        app_module.HAS_SCANNER = True
+        app_module.ScanView = FakeScanner
+        page2 = FakePage()
+        app2 = app_module.EpaScanner(page2)
+        app2.build()
+        check("vista de camara montada", isinstance(app2.scanner, FakeScanner))
+        check("linterna visible con camara", app2.torch_button.visible)
+        check("preview contiene la camara", app2.preview.content is app2.scanner)
+
+        async def run_camera() -> None:
+            from lookup import Catalog
+
+            app2.catalog = Catalog(db)
+            app2._refresh_stats()
+
+            event = SimpleNamespace(
+                data=json.dumps({"code": "2432348", "format": "ean13"})
+            )
+            app2._on_detect(event)
+            await asyncio.sleep(0.05)
+            check("detectado por camara", app2.result_card.visible)
+            check("camara detenida con panel abierto", app2.scanner.stopped == 1,
+                  f"{app2.scanner.stopped}")
+
+            app2._close_sheet()
+            await asyncio.sleep(0.05)
+            check("camara reanudada al cerrar", app2.scanner.started >= 1,
+                  f"{app2.scanner.started}")
+
+            # mientras hay un panel abierto se ignoran lecturas nuevas
+            await app2._handle_code("2432348", "teclado", force=True)
+            app2._on_detect(event)
+            await asyncio.sleep(0.05)
+            check("lecturas ignoradas con panel abierto", app2.scanner.stopped == 2,
+                  f"{app2.scanner.stopped}")
+
+            await app2._toggle_torch()
+            check("linterna encendida",
+                  app2.torch_button.icon == ft.Icons.FLASHLIGHT_ON)
+            await app2._toggle_torch()
+            check("linterna apagada",
+                  app2.torch_button.icon == ft.Icons.FLASHLIGHT_OFF)
+
+            app2.catalog.close()
+
+        loop.run_until_complete(run_camera())
+
+        app_module.HAS_SCANNER = False
+        app_module.ScanView = None
+        app_module.HAS_VOICE = False
+
+    loop.close()
+    print("\nOK" if failures == 0 else f"\n{failures} fallo(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

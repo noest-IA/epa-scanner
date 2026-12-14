@@ -1,2 +1,159 @@
-# epa-scanner
-Escaner de codigos EPA Venezuela (Flet + ML Kit)
+# Escáner de códigos EPA (Venezuela)
+
+App en Python + Flet que identifica productos del catálogo de **EPA Venezuela**
+de tres maneras: con la **cámara**, dictando el **número con la voz** o
+escribiéndolo en el **teclado**.
+
+Muestra nombre, categoría, precio, disponibilidad e imagen, y un botón para
+abrir la ficha en `ve.epaenlinea.com`.
+
+| Dato | Valor |
+|---|---|
+| Códigos únicos | **7.242** |
+| Códigos con formato `VE-xxxxxxx` | 7.229 |
+| Con imagen | 7.242 |
+| Disponibles | 5.192 |
+| Moneda | USD |
+
+## Cómo encuentra el artículo
+
+Del código que muestra la ficha (`VE-2432348`) lo que importa es el **número**:
+`2432348`, `VE-2432348` y `ve 2432348` dan el mismo resultado.
+
+Ese número puede llegar de tres formas:
+
+| Entrada | Ejemplo | Cómo funciona |
+|---|---|---|
+| Cámara | código de barras de la etiqueta | ML Kit reconoce el código **dentro del teléfono** (sin internet) y la app lo cruza con el catálogo |
+| Voz | «dos cuatro tres dos tres cuatro ocho» | el reconocedor del teléfono pasa voz a texto y `voz.py` convierte las palabras en dígitos |
+| Teclado | `2432348` | se busca directo |
+
+EPA no publica los códigos de barras de fábrica en su catálogo, así que cuando
+llega un EAN que no está vinculado la app abre el panel **Vincular**: buscas el
+artículo, lo tocas y el vínculo `EAN → código interno` queda guardado para
+siempre (tabla `ean_map`). También resuelve sola, por heurística, las etiquetas
+que rellenan el código interno con ceros (`0001000242865` → `100024286`) o que
+lo embeben en un código más largo.
+
+## Estructura
+
+```
+epa-scanner/
+  scraper/ve_scraper.py        extractor Venezuela (Magento GraphQL) -> SQLite + CSV
+  scraper/epa_scraper.py       esquema de la base + extractor Shopify (referencia)
+  app/src/main.py              interfaz Flet (cámara + voz + teclado)
+  app/src/lookup.py            motor de resolución (interno + externo)
+  app/src/paths.py             base del APK: CSV de assets -> SQLite local
+  app/src/voz.py               palabras en español -> dígitos
+  app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (mobile_scanner)
+  app/pyproject.toml           configuración de `flet build`
+  app/src/assets/epa_ve.csv    catálogo empaquetado (2,4 MB)
+  tests/                       pruebas sin red ni cámara
+  .github/workflows/           compilación del APK en GitHub Actions
+```
+
+La cámara y la voz son **nativas**: la extensión `epa_scan` usa
+`mobile_scanner` (CameraX + ML Kit) y la voz usa `flet-stt`
+(`speech_to_text`, el reconocedor del sistema). Ni las imágenes ni el audio
+salen del teléfono.
+
+## 1. Construir la base de códigos
+
+Solo librería estándar:
+
+```powershell
+cd scraper
+python ve_scraper.py                    # Venezuela, catálogo completo
+python ve_scraper.py --page-size 400 --delay 0.4
+```
+
+| Flag | Para qué sirve |
+|---|---|
+| `--delay 0.4` | Segundos entre peticiones. Súbelo si aparece `HTTP 429`. |
+| `--resume` | Continúa desde la última página guardada. |
+| `--max-pages N` | Prueba rápida con N páginas. |
+| `--rebuild-only` | No descarga nada: regenera catálogo y CSV desde lo ya guardado. |
+| `--reset` | Borra la base y empieza de cero. |
+
+`ve.epaenlinea.com` corre Magento y expone el catálogo por GraphQL; el `sku` de
+GraphQL es exactamente el «Código:» de la ficha. El extractor abre sesión
+primero (cookies) y después consulta por páginas.
+
+## 2. Ejecutar en el escritorio
+
+```powershell
+pip install -r requirements.txt
+flet run app/src/main.py
+```
+
+Sin la extensión nativa no hay cámara, pero el teclado, el buscador y el panel
+*Vincular* funcionan: sirve para probar la interfaz.
+
+## 3. Compilar el APK
+
+### GitHub Actions (recomendada, sin instalar nada)
+
+1. Repo → **Actions** → **Build APK** → **Run workflow**.
+2. Al terminar, entra al run y descarga el artefacto `epa-scanner-apk`.
+3. Descomprime y instala `app-release.apk` en el teléfono.
+
+El workflow instala JDK 17, Python 3.12 y Flet 1.1.4, y compila con
+`flet build apk --permissions camera microphone`.
+
+### En tu máquina
+
+```powershell
+cd app
+flet build apk --permissions camera microphone
+```
+
+Requiere JDK 17 y el SDK de Android. El resultado queda en `app/build/apk`.
+
+Al arrancar por primera vez, la app convierte el CSV empaquetado en una base
+SQLite propia (los assets del APK son de solo lectura). Son 7.242 filas: menos
+de un segundo.
+
+### Permisos
+
+| Permiso | Para qué |
+|---|---|
+| `CAMERA` | leer el código de barras con ML Kit |
+| `RECORD_AUDIO` | dictar el número del artículo |
+
+Si el teléfono niega un permiso, la app sigue funcionando con las otras dos
+entradas y lo avisa en pantalla.
+
+## 4. Pruebas
+
+```powershell
+python tests/test_lookup.py    # motor de resolución
+python tests/test_paths.py     # CSV de assets -> base del APK
+python tests/test_voz.py       # palabras en español -> dígitos
+python tests/test_ui.py        # construcción de la UI y flujos
+```
+
+`test_lookup` cubre: código interno exacto, solo números, ruido (mayúsculas,
+espacios, guiones), EAN sin mapear, EAN vinculado, GTIN con y sin dígito
+verificador válido, relleno de ceros, código embebido, búsqueda manual y
+deduplicación por SKU.
+
+`test_ui` construye todos los controles de Flet (que validan tipos al crearse) y
+ejercita cámara (con un doble de prueba), dictado, panel de resultado, panel
+*Vincular* e historial, sin abrir ventana ni usar el teléfono.
+
+## Compatibilidad
+
+- **Flet 1.1.4** (probado con Flutter 3.47.9). `page.launch_url` ya no existe: se
+  usa el servicio `ft.UrlLauncher()`. Los permisos se declaran al compilar, no
+  desde Python.
+- **mobile_scanner 7.5.1** (ML Kit 17.3): Android 6.0+ (API 23).
+- **flet-stt 0.3.0**: usa el servicio de voz del sistema. En Android sin datos
+  funciona si el idioma español está descargado (Ajustes → Voz → Reconocimiento
+  sin conexión).
+
+## Notas de uso responsable
+
+- `robots.txt` del sitio permite el catálogo de productos; el extractor respeta
+  el ritmo con `--delay` y reintenta con backoff ante `429`.
+- Uso personal o interno. No redistribuyas el catálogo ni lo uses para revender
+  datos.

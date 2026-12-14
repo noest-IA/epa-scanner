@@ -1,0 +1,758 @@
+#!/usr/bin/env python3
+"""
+Escaner EPA Venezuela.
+
+Tres formas de encontrar un articulo del catalogo de EPA:
+
+  1. La camara. El telefono reconoce el codigo con ML Kit (dentro del propio
+     aparato, sin internet) y la app lo cruza con el catalogo.
+  2. La voz. Se dicta el numero del articulo y el reconocedor del telefono lo
+     convierte en digitos.
+  3. El teclado, escribiendo el numero.
+
+De la ficha de EPA ("VE-2432348") lo que importa es el numero: "2432348"
+tambien encuentra el articulo.
+
+Si el codigo es de fabricante y EPA no lo publica, la app ofrece buscar el
+articulo y guardar el vinculo, que queda aprendido para siempre.
+
+Ejecutar:
+    flet run app/src/main.py      # escritorio: sin camara, util para la interfaz
+    flet build apk                # Android (ver README)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from pathlib import Path
+
+import flet as ft
+
+import paths
+from lookup import Catalog, Match
+from voz import a_digitos
+
+try:  # extension Flutter de este repositorio (solo existe en el APK)
+    from epa_scan import ScanView
+
+    HAS_SCANNER = True
+except Exception:  # pragma: no cover - escritorio sin la extension
+    ScanView = None  # type: ignore[assignment]
+    HAS_SCANNER = False
+
+try:  # reconocimiento de voz del sistema (flet-stt)
+    import flet_stt
+
+    HAS_VOICE = True
+except Exception:  # pragma: no cover - escritorio sin flet-stt
+    flet_stt = None  # type: ignore[assignment]
+    HAS_VOICE = False
+
+ACCENT = "#FF7A1A"
+BG = "#0F1115"
+CARD = "#1A1D24"
+MUTED = "#9AA0AC"
+GREEN = "#6EE7A8"
+RED = "#FF8A8A"
+
+log = logging.getLogger("app")
+
+# En el APK la base se construye sola desde el CSV empaquetado (paths).
+DB_PATH: Path | None = (
+    Path(os.environ["EPA_DB"]) if os.environ.get("EPA_DB") else None
+)
+
+BADGES = {
+    "sku": "Código interno",
+    "numeros": "Número del código",
+    "ean": "Vínculo guardado",
+    "gtin": "GTIN sin dígito",
+    "relleno": "Código con relleno",
+    "embebido": "Código embebido",
+    "search": "Elegido a mano",
+}
+
+
+def parse_detection(data) -> tuple[str, str]:
+    """Normaliza lo que llega del lector: (codigo, formato)."""
+    if isinstance(data, dict):
+        return str(data.get("code") or "").strip(), str(data.get("format") or "")
+    if isinstance(data, str):
+        text = data.strip()
+        if text.startswith("{"):
+            try:
+                payload = json.loads(text)
+            except ValueError:
+                return text, ""
+            if isinstance(payload, dict):
+                return (
+                    str(payload.get("code") or "").strip(),
+                    str(payload.get("format") or ""),
+                )
+        return text, ""
+    return "", ""
+
+
+class EpaScanner:
+    """Pantalla unica: camara, voz, teclado y ficha del producto."""
+
+    def __init__(self, page: ft.Page) -> None:
+        self.page = page
+        self.catalog: Catalog | None = None
+        self.stt = None
+        self._current: Match | None = None
+        self._pending_code = ""
+        self._last_code = ""
+        self._last_time = 0.0
+        self._dialog_open = False
+
+        self.scanner = self._make_scanner()
+
+        self.stats = ft.Text(value="Cargando catálogo…", size=12, color=MUTED)
+        self.status = ft.Text(value="Preparando la cámara…", size=13, color=MUTED)
+
+        # --- vista previa: ocupa todo el alto disponible ------------------ #
+        self.preview = ft.Container(
+            expand=True,
+            bgcolor=ft.Colors.BLACK,
+            border_radius=22,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            alignment=ft.Alignment.CENTER,
+            content=self.scanner or self._preview_placeholder(),
+        )
+
+        self.torch_button = ft.IconButton(
+            ft.Icons.FLASHLIGHT_OFF,
+            icon_color=ft.Colors.WHITE,
+            tooltip="Linterna",
+            on_click=self._toggle_torch,
+            visible=self.scanner is not None,
+        )
+
+        # --- entrada manual / por voz ------------------------------------ #
+        self.field = ft.TextField(
+            hint_text="Número del artículo, ej. 2432348",
+            expand=True,
+            dense=True,
+            border_radius=16,
+            filled=True,
+            bgcolor=CARD,
+            keyboard_type=ft.KeyboardType.NUMBER,
+            on_submit=self._on_manual_submit,
+        )
+        self.mic = ft.IconButton(
+            ft.Icons.MIC,
+            icon_size=26,
+            bgcolor=ACCENT,
+            icon_color=ft.Colors.BLACK,
+            tooltip="Dictar el número",
+            on_click=self._listen,
+        )
+        self.search_button = ft.IconButton(
+            ft.Icons.SEARCH,
+            icon_size=26,
+            tooltip="Buscar",
+            on_click=self._on_manual_submit,
+        )
+
+        # --- recientes ---------------------------------------------------- #
+        self.history = ft.Row(spacing=8, scroll=ft.ScrollMode.AUTO)
+        self.recent_box = ft.Container(height=64, visible=False, content=self.history)
+
+        # --- tarjeta de resultado (se rehace en cada busqueda) ------------ #
+        self.result_image = ft.Image(
+            src="", height=0, fit=ft.BoxFit.CONTAIN, visible=False
+        )
+        self.result_title = ft.Text("", size=17, weight=ft.FontWeight.BOLD)
+        self.result_vendor = ft.Text("", size=12, color=MUTED)
+        self.result_price = ft.Text(
+            "", size=26, weight=ft.FontWeight.BOLD, color=ACCENT
+        )
+        self.result_meta = ft.Text("", size=12, color=MUTED)
+        self.result_leido = ft.Text("", size=10, color=MUTED)
+        self.result_badge = ft.Text("", size=10, color=ft.Colors.BLACK)
+        self.result_card = ft.Container(visible=False)
+
+        # --- panel "vincular" -------------------------------------------- #
+        self.link_panel = ft.Container(visible=False)
+        self.unknown_text = ft.Text("", size=14, weight=ft.FontWeight.BOLD)
+        self.search_field = ft.TextField(
+            label="Buscar por nombre o número",
+            prefix_icon=ft.Icons.SEARCH,
+            dense=True,
+            border_radius=14,
+            on_change=self._on_search,
+        )
+        self.candidates = ft.Column(spacing=4)
+
+        # UrlLauncher() se registra solo en la pagina al construirse.
+        self.launcher = ft.UrlLauncher()
+
+    # ------------------------------------------------------------------ #
+    # construccion de la pantalla
+    # ------------------------------------------------------------------ #
+    def _make_scanner(self):
+        """Crea la vista de camara si la extension esta disponible."""
+        if not HAS_SCANNER or ScanView is None:
+            return None
+        return ScanView(on_detect=self._on_detect, expand=True)
+
+    def _preview_placeholder(self) -> ft.Control:
+        return ft.Container(
+            alignment=ft.Alignment.CENTER,
+            padding=20,
+            content=ft.Column(
+                [
+                    ft.Icon(ft.Icons.QR_CODE_SCANNER, size=54, color=MUTED),
+                    ft.Text(
+                        "La cámara solo funciona en el teléfono",
+                        size=13,
+                        color=MUTED,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                    ft.Text(
+                        "Aquí puedes probar el teclado y el micrófono.",
+                        size=11,
+                        color=MUTED,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                ],
+                spacing=8,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+    def build(self) -> None:
+        page = self.page
+        page.title = "Escaner EPA"
+        page.theme_mode = ft.ThemeMode.DARK
+        page.theme = ft.Theme(color_scheme_seed=ACCENT)
+        page.dark_theme = ft.Theme(color_scheme_seed=ACCENT)
+        page.bgcolor = BG
+        page.padding = 12
+        page.horizontal_alignment = ft.CrossAxisAlignment.STRETCH
+
+        header = ft.Row(
+            [
+                ft.Column(
+                    [
+                        ft.Text("Escaner EPA", size=22, weight=ft.FontWeight.BOLD),
+                        self.stats,
+                    ],
+                    spacing=0,
+                    expand=True,
+                ),
+                self.torch_button,
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        page.add(
+            ft.SafeArea(
+                expand=True,
+                content=ft.Column(
+                    [
+                        header,
+                        self.preview,
+                        self.status,
+                        ft.Row(
+                            [self.field, self.mic, self.search_button],
+                            spacing=6,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        self.recent_box,
+                    ],
+                    spacing=10,
+                    expand=True,
+                ),
+            )
+        )
+
+    # ------------------------------------------------------------------ #
+    # arranque
+    # ------------------------------------------------------------------ #
+    async def start(self) -> None:
+        try:
+            self.catalog = Catalog(DB_PATH or paths.database_path())
+            self._refresh_stats()
+        except Exception as exc:  # noqa: BLE001 - se muestra en pantalla
+            log.exception("No se pudo abrir el catalogo")
+            self._set_status(f"No se pudo abrir el catálogo: {exc}", error=True)
+            self.page.update()
+            return
+
+        if self.scanner is not None:
+            self._set_status("Apunta al código de barras")
+        else:
+            self._set_status("Escribe el número o dictalo con el micrófono")
+        self.page.update()
+        await self._init_voice()
+
+    def _refresh_stats(self) -> None:
+        if self.catalog is None:
+            return
+        info = self.catalog.stats()
+        learned = info.get("learned") or 0
+        self.stats.value = f"Venezuela · {info['products']:,} códigos" + (
+            f" · {learned} vínculos" if learned else ""
+        )
+
+    async def _init_voice(self) -> None:
+        if not HAS_VOICE or flet_stt is None:
+            self.mic.icon = ft.Icons.MIC_OFF
+            self.mic.tooltip = "La voz no está disponible en esta versión"
+            return
+        try:
+            # FletStt() es un servicio: se registra solo en la pagina.
+            self.stt = flet_stt.FletStt()
+            if not await self.stt.initialize():
+                self.stt = None
+                self.mic.icon = ft.Icons.MIC_OFF
+                self.mic.tooltip = "Este teléfono no tiene reconocimiento de voz"
+        except Exception as exc:  # noqa: BLE001 - permiso denegado o sin motor
+            log.warning("Voz no disponible: %s", exc)
+            self.stt = None
+            self.mic.icon = ft.Icons.MIC_OFF
+            self.mic.tooltip = "Activa el permiso de micrófono para dictar"
+
+    # ------------------------------------------------------------------ #
+    # utilidades
+    # ------------------------------------------------------------------ #
+    def _set_status(self, text: str, error: bool = False) -> None:
+        self.status.value = text
+        self.status.color = RED if error else MUTED
+
+    def _run(self, coro_factory) -> None:
+        """Lanza una corrutina desde un manejador sincrono de Flet."""
+        try:
+            self.page.run_task(coro_factory)
+        except Exception:  # noqa: BLE001 - en pruebas no hay event loop
+            log.debug("No se pudo lanzar la tarea", exc_info=True)
+
+    # ------------------------------------------------------------------ #
+    # camara
+    # ------------------------------------------------------------------ #
+    def _on_detect(self, e) -> None:
+        if self._dialog_open:
+            return
+        code, _fmt = parse_detection(getattr(e, "data", None))
+        if code:
+            self._run(lambda: self._handle_code(code, "camara"))
+
+    def _camera(self, action: str) -> None:
+        """Detiene o reanuda la camara (para no gastar bateria con un panel)."""
+        scanner = self.scanner
+        if scanner is None:
+            return
+
+        async def run() -> None:
+            try:
+                await getattr(scanner, action)()
+            except Exception:  # noqa: BLE001 - dispositivo sin camara/permiso
+                log.debug("Camara %s fallo", action, exc_info=True)
+
+        self._run(run)
+
+    async def _toggle_torch(self, _e=None) -> None:
+        if self.scanner is None:
+            self._set_status("La linterna solo funciona en el teléfono")
+            self.page.update()
+            return
+        try:
+            state = await self.scanner.torch()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Linterna no disponible: %s", exc)
+            state = "unavailable"
+
+        if state == "on":
+            self.torch_button.icon = ft.Icons.FLASHLIGHT_ON
+            self.torch_button.icon_color = ACCENT
+        elif state == "off":
+            self.torch_button.icon = ft.Icons.FLASHLIGHT_OFF
+            self.torch_button.icon_color = ft.Colors.WHITE
+        else:
+            self._set_status("Este teléfono no tiene linterna disponible")
+        self.page.update()
+
+    # ------------------------------------------------------------------ #
+    # voz
+    # ------------------------------------------------------------------ #
+    async def _listen(self, _e=None) -> None:
+        if self.stt is None:
+            self._set_status(
+                self.mic.tooltip or "La voz no está disponible. Usa el teclado."
+            )
+            self.page.update()
+            return
+
+        self.mic.icon = ft.Icons.GRAPHIC_EQ
+        self._set_status("Escuchando… di el número del artículo")
+        self.page.update()
+        heard = ""
+        error = ""
+        try:
+            heard = await self.stt.recognize_once(
+                timeout=15, locale_id="es_VE", listen_mode="search"
+            )
+        except Exception as exc:  # noqa: BLE001 - timeout, sin voz, sin permiso
+            error = str(exc)
+            # Algunos telefonos no tienen el paquete es-VE: se reintenta con el
+            # idioma del sistema antes de rendirse.
+            if "locale" in error.lower() or "language" in error.lower():
+                try:
+                    heard = await self.stt.recognize_once(
+                        timeout=15, listen_mode="search"
+                    )
+                    error = ""
+                except Exception as exc2:  # noqa: BLE001
+                    error = str(exc2)
+            log.info("Dictado sin resultado: %s", error)
+        finally:
+            self.mic.icon = ft.Icons.MIC
+
+        digits = a_digitos(heard or "")
+        if digits:
+            self.field.value = digits
+            await self._handle_code(digits, "voz", force=True)
+            return
+
+        message = error.lower()
+        if "permission" in message or "permiso" in message:
+            self._set_status("Falta el permiso de micrófono", error=True)
+        elif "no_result" in message or "timeout" in message or not heard:
+            self._set_status(
+                "No se escuchó nada. Toca el micrófono e inténtalo otra vez."
+            )
+        else:
+            self._set_status(f'No entendí un número: "{heard}"', error=True)
+        self.page.update()
+
+    # ------------------------------------------------------------------ #
+    # resolucion
+    # ------------------------------------------------------------------ #
+    async def _handle_code(
+        self, code: str, source: str = "", force: bool = False
+    ) -> None:
+        code = (code or "").strip()
+        if not code:
+            return
+
+        now = time.time()
+        if not force and code == self._last_code and now - self._last_time < 3.0:
+            return
+        self._last_code, self._last_time = code, now
+
+        if self.catalog is None:
+            self._set_status("El catálogo no está disponible", error=True)
+            self.page.update()
+            return
+
+        self._set_status(f"Buscando {code}…")
+        self.page.update()
+
+        try:
+            loop = asyncio.get_running_loop()
+            match = await loop.run_in_executor(None, self.catalog.resolve, code)
+        except RuntimeError:  # sin event loop (pruebas sincronas)
+            match = self.catalog.resolve(code)
+        except Exception:  # noqa: BLE001
+            log.exception("Fallo al resolver %s", code)
+            match = None
+
+        if match:
+            self._add_history(match, code)
+            self._show_match(match, source)
+        else:
+            self._show_unknown(code)
+        self.page.update()
+
+    # ------------------------------------------------------------------ #
+    # paneles
+    # ------------------------------------------------------------------ #
+    def _open_sheet(self, content: ft.Control) -> None:
+        if self._dialog_open:
+            try:
+                self.page.pop_dialog()
+            except Exception:  # noqa: BLE001
+                pass
+        sheet = ft.BottomSheet(
+            content=ft.Container(content=content, padding=18),
+            show_drag_handle=True,
+            bgcolor=CARD,
+            scrollable=True,
+            on_dismiss=self._on_sheet_dismiss,
+        )
+        self._dialog_open = True
+        self.page.show_dialog(sheet)
+        self._camera("stop")
+
+    def _on_sheet_dismiss(self, _e=None) -> None:
+        self._dialog_open = False
+        self._camera("start")
+
+    def _close_sheet(self, _e=None) -> None:
+        was_open = self._dialog_open
+        self._dialog_open = False
+        if was_open:
+            try:
+                self.page.pop_dialog()
+            except Exception:  # noqa: BLE001
+                pass
+            self._camera("start")
+
+    def _show_match(self, m: Match, source: str = "") -> None:
+        self._current = m
+        badge = BADGES.get(m.matched_by, "Coincidencia")
+
+        self.result_image = ft.Image(
+            src=m.image_url or "",
+            height=150,
+            fit=ft.BoxFit.CONTAIN,
+            visible=bool(m.image_url),
+        )
+        self.result_title.value = m.title
+        self.result_vendor.value = " · ".join(
+            part for part in (m.vendor, m.category) if part
+        )
+        self.result_price.value = m.price_str
+        self.result_price.color = GREEN if m.available else RED
+        self.result_meta.value = (
+            f"Código EPA: {m.sku} · "
+            f"{'Disponible' if m.available else 'Agotado'}"
+        )
+        self.result_leido.value = f"leído: {m.scanned_code}"
+        self.result_badge.value = badge
+
+        self.result_card.content = ft.Column(
+            [
+                self.result_image,
+                self.result_title,
+                self.result_vendor,
+                ft.Row(
+                    [
+                        ft.Container(
+                            content=self.result_badge,
+                            bgcolor=ACCENT,
+                            padding=ft.Padding(8, 3, 8, 3),
+                            border_radius=20,
+                        ),
+                        self.result_leido,
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Row(
+                    [
+                        self.result_price,
+                        ft.Text(
+                            "Disponible" if m.available else "Agotado",
+                            size=12,
+                            color=GREEN if m.available else RED,
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                self.result_meta,
+                ft.Row(
+                    [
+                        ft.FilledButton(
+                            "Ver en EPA",
+                            icon=ft.Icons.OPEN_IN_NEW,
+                            on_click=self._open_product,
+                            expand=True,
+                        ),
+                        ft.TextButton("Cerrar", on_click=self._close_sheet),
+                    ],
+                    spacing=8,
+                ),
+            ],
+            spacing=8,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+        self.result_card.visible = True
+        self.link_panel.visible = False
+
+        if source == "voz":
+            self._set_status(f"Dictado: {m.sku}")
+        elif source == "camara":
+            self._set_status(f"Leído: {m.sku}")
+        elif source == "vinculo":
+            self._set_status(f"Vinculado: {m.scanned_code} → {m.sku}")
+        else:
+            self._set_status(f"Encontrado: {m.sku}")
+        self._open_sheet(self.result_card)
+
+    def _show_unknown(self, code: str) -> None:
+        self._pending_code = code
+        self._current = None
+        self.unknown_text.value = f"No reconozco {code}"
+        self.search_field.value = ""
+        self.candidates.controls.clear()
+
+        self.link_panel.content = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.LINK_OFF, size=18, color=ACCENT),
+                        self.unknown_text,
+                    ],
+                    spacing=8,
+                ),
+                ft.Text(
+                    "Busca el artículo y tócalo para vincular este código. "
+                    "Se recuerda para siempre.",
+                    size=12,
+                    color=MUTED,
+                ),
+                self.search_field,
+                self.candidates,
+                ft.TextButton("Cerrar", on_click=self._close_sheet),
+            ],
+            spacing=10,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+        self.link_panel.visible = True
+        self.result_card.visible = False
+        self._set_status("Código sin identificar")
+        self._open_sheet(self.link_panel)
+
+    async def _open_product(self, _e=None) -> None:
+        if self._current is None or not self._current.url:
+            return
+        try:
+            await self.launcher.launch_url(self._current.url)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("No se pudo abrir el navegador: %s", exc)
+            self._set_status(self._current.url)
+            self.page.update()
+
+    # ------------------------------------------------------------------ #
+    # recientes
+    # ------------------------------------------------------------------ #
+    def _add_history(self, m: Match, code: str) -> None:
+        chip = ft.Container(
+            bgcolor=CARD,
+            border_radius=14,
+            padding=ft.Padding(10, 6, 10, 6),
+            ink=True,
+            on_click=lambda _e, match=m: self._show_recent(match),
+            content=ft.Column(
+                [
+                    ft.Text(m.title[:24], size=11, max_lines=1),
+                    ft.Text(
+                        m.price_str,
+                        size=11,
+                        color=ACCENT,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                ],
+                spacing=1,
+                tight=True,
+            ),
+        )
+        chip.data = code
+        self.history.controls = [
+            chip,
+            *[c for c in self.history.controls if getattr(c, "data", None) != code],
+        ][:12]
+        self.recent_box.visible = True
+
+    def _show_recent(self, m: Match) -> None:
+        self._show_match(m, "reciente")
+        self.page.update()
+
+    # ------------------------------------------------------------------ #
+    # vincular codigo desconocido
+    # ------------------------------------------------------------------ #
+    def _on_search(self, e) -> None:
+        if self.catalog is None:
+            return
+        query = (e.control.value or "").strip()
+        self.candidates.controls.clear()
+        if len(query) >= 3:
+            self.candidates.controls.extend(
+                self._candidate_row(m) for m in self.catalog.search(query, limit=10)
+            )
+        self.page.update()
+
+    def _candidate_row(self, m: Match) -> ft.Control:
+        return ft.Container(
+            border_radius=12,
+            padding=ft.Padding(10, 8, 10, 8),
+            bgcolor=BG,
+            ink=True,
+            on_click=lambda _e, match=m: self._link(match),
+            content=ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Text(m.title[:40], size=12, max_lines=1),
+                            ft.Text(m.sku, size=10, color=MUTED),
+                        ],
+                        spacing=1,
+                        expand=True,
+                        tight=True,
+                    ),
+                    ft.Text(m.price_str, size=12, weight=ft.FontWeight.BOLD),
+                ],
+                spacing=8,
+            ),
+        )
+
+    def _link(self, m: Match) -> None:
+        if self.catalog is None or not self._pending_code:
+            return
+        code = self._pending_code
+        if not self.catalog.link(code, m.sku, source="manual"):
+            self._set_status("No se pudo guardar el vínculo", error=True)
+            self.page.update()
+            return
+
+        self._pending_code = ""
+        self.link_panel.visible = False
+        self._refresh_stats()
+        linked = Match(
+            sku=m.sku,
+            title=m.title,
+            vendor=m.vendor,
+            category=m.category,
+            price=m.price,
+            available=m.available,
+            handle=m.handle,
+            image_url=m.image_url,
+            matched_by="ean",
+            scanned_code=code,
+            subcategory=m.subcategory,
+            currency=m.currency,
+            country=m.country,
+            link=m.link,
+        )
+        self._add_history(linked, code)
+        self._show_match(linked, "vinculo")
+        self.page.update()
+
+    # ------------------------------------------------------------------ #
+    # teclado
+    # ------------------------------------------------------------------ #
+    async def _on_manual_submit(self, _e=None) -> None:
+        code = (self.field.value or "").strip()
+        if not code:
+            return
+        self.field.value = ""
+        await self._handle_code(code, "teclado", force=True)
+
+
+async def main(page: ft.Page) -> None:
+    app = EpaScanner(page)
+    app.build()
+    await app.start()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    ft.run(main)

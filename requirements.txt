@@ -1,0 +1,11 @@
+# Dependencias para ejecutar la app en el escritorio (desarrollo).
+#
+# El APK no usa este archivo: sus dependencias estan en app/pyproject.toml.
+# En el telefono la camara y el reconocimiento de voz son nativos (ML Kit y
+# el servicio de voz del sistema), asi que aqui no hacen falta decodificadores
+# de imagenes.
+
+flet==1.1.4           # UI (probado en 1.1.4)
+flet-stt==0.3.0       # voz del sistema (Python puro; el plugin Dart viaja en el wheel)
+-e ./app/ext/epa_scan # extension de camara (solo tiene efecto dentro del APK)
+curl_cffi>=0.7        # opcional: scraper, motor HTTP que imita el TLS de Chrome

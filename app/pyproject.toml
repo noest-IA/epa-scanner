@@ -1,0 +1,32 @@
+[project]
+name = "epa-scanner"
+version = "0.3.0"
+description = "Escaner de codigos de productos EPA Venezuela"
+requires-python = ">=3.11"
+authors = [{ name = "EPA Scanner" }]
+dependencies = [
+    "flet==1.1.4",
+    # Reconocimiento de voz del propio telefono (sin enviar audio a ningun lado).
+    "flet-stt==0.3.0",
+    # Extension Flutter de este repositorio: camara + ML Kit (codigo de barras).
+    "epa-scan",
+]
+
+[tool.flet]
+org = "cr.epascanner"
+product = "Escaner EPA"
+company = "EPA Scanner"
+copyright = "Copyright (C) 2026"
+# Camara para leer codigos y microfono para dictar el numero del articulo.
+permissions = ["camera", "microphone"]
+
+# "epa-scan" se instala desde la carpeta local, no desde PyPI.
+[tool.flet.dev_packages]
+epa-scan = "ext/epa_scan"
+
+[tool.flet.android.permission]
+"android.permission.CAMERA" = true
+"android.permission.RECORD_AUDIO" = true
+
+[tool.flet.app]
+path = "src"
