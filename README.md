@@ -35,6 +35,21 @@ siempre (tabla `ean_map`). También resuelve sola, por heurística, las etiqueta
 que rellenan el código interno con ceros (`0001000242865` → `100024286`) o que
 lo embeben en un código más largo.
 
+## Ver los datos
+
+El botón **▤** de la cabecera abre la pantalla *Datos del catálogo*:
+
+- lista los 7.242 códigos (disponibles primero) y busca por nombre, marca o
+  número mientras escribes;
+- al tocar un artículo se abre la misma ficha del escáner (precio, foto,
+  enlace a `ve.epaenlinea.com`);
+- al pie muestra un **diagnóstico**: total de códigos, ruta de la base, si la
+  cámara está encendida y con permiso, el error nativo si lo hubiera, el
+  estado de la voz y la última lectura de la cámara.
+
+Ese diagnóstico es lo primero que hay que mirar si la cámara o el micrófono no
+responden en un teléfono concreto: dice exactamente qué pieza falló.
+
 ## Estructura
 
 ```

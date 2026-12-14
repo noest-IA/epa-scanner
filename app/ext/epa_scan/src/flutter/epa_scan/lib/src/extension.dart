@@ -32,21 +32,11 @@ class ScanView extends StatefulWidget {
 class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
   final MobileScannerController _camera = MobileScannerController(
     detectionSpeed: DetectionSpeed.normal,
-    detectionTimeoutMs: 500,
+    detectionTimeoutMs: 300,
     torchEnabled: false,
-    // Solo los formatos que aparecen en una etiqueta o en la ficha de EPA.
-    // Limitar la lista hace que ML Kit descarte menos y responda antes.
-    formats: const <BarcodeFormat>[
-      BarcodeFormat.ean13,
-      BarcodeFormat.ean8,
-      BarcodeFormat.upcA,
-      BarcodeFormat.upcE,
-      BarcodeFormat.code128,
-      BarcodeFormat.code39,
-      BarcodeFormat.code93,
-      BarcodeFormat.itf14,
-      BarcodeFormat.qrCode,
-    ],
+    // Sin lista de formatos: ML Kit intenta todos (EAN, UPC, Code128, Code39,
+    // Code93, ITF, Codabar, DataMatrix, PDF417, Aztec y QR). Restringirla hacia
+    // que una etiqueta con un formato distinto no se leyera nunca.
   );
 
   // Si la app detuvo la camara a proposito (panel abierto), no se reanuda
@@ -129,6 +119,18 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
           _resumeOnForeground = false;
           await _safeStop();
           return "stopped";
+        case "status":
+          final MobileScannerState value = _camera.value;
+          return jsonEncode(<String, dynamic>{
+            "running": value.isRunning,
+            "starting": value.isStarting,
+            "permission": value.hasCameraPermission,
+            "torch": _torchOn,
+            "error": value.error == null
+                ? ""
+                : "${value.error!.errorCode.name}: "
+                    "${value.error!.errorDetails?.message ?? ''}",
+          });
       }
     } catch (error) {
       return "error: $error";

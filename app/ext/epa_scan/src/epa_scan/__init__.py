@@ -11,6 +11,8 @@ La deteccion ocurre en el dispositivo: no se envia ninguna imagen a internet.
 
 from typing import Optional
 
+import json
+
 import flet as ft
 
 
@@ -32,3 +34,16 @@ class ScanView(ft.LayoutControl):
     async def stop(self) -> None:
         """Detiene la camara para no gastar bateria con un panel abierto."""
         await self._invoke_method(method_name="stop")
+
+    async def status(self) -> dict:
+        """Estado real de la camara: encendida, permiso y error.
+
+        Sirve para el diagnostico en pantalla cuando la camara no responde.
+        """
+        result = await self._invoke_method(method_name="status")
+        if isinstance(result, str):
+            try:
+                return json.loads(result)
+            except ValueError:
+                return {"raw": result}
+        return result or {}

@@ -357,6 +357,18 @@ class Catalog:
         ]
 
     # -- busqueda manual ---------------------------------------------------- #
+    def browse(self, limit: int = 60, offset: int = 0) -> list[Match]:
+        """Primeros articulos del catalogo (disponibles primero).
+
+        Es lo que muestra la pantalla "Ver datos" cuando no hay busqueda.
+        """
+        rows = self._conn.execute(
+            "SELECT * FROM catalog ORDER BY available DESC, title "
+            "LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+        return [self._row_to_match(row, "search", row["sku"]) for row in rows]
+
     def search(self, query: str, limit: int = 25) -> list[Match]:
         """Busca por codigo, nombre o marca (para el flujo de vincular)."""
         query = (query or "").strip()

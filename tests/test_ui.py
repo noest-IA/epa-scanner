@@ -85,6 +85,14 @@ class FakeScanner(ft.Column):
         self.torch_state = "on" if self.torch_state == "off" else "off"
         return self.torch_state
 
+    async def status(self) -> dict:
+        return {
+            "running": self.started > self.stopped,
+            "permission": True,
+            "torch": self.torch_state == "on",
+            "error": "",
+        }
+
 
 class FakeStt:
     """Sustituye a flet_stt.FletStt: devuelve una frase fija."""
@@ -158,8 +166,14 @@ def main() -> int:
             check("stats poblado", "Venezuela" in app.stats.value, app.stats.value)
             check("sin camara sugiere teclado", "micrófono" in app.status.value,
                   app.status.value)
-            check("microfono deshabilitado sin voz",
-                  app.mic.icon == ft.Icons.MIC_OFF, app.mic.tooltip)
+            check("microfono activo al abrir (la voz se prueba al pulsar)",
+                  app.mic.icon == ft.Icons.MIC, app.mic.tooltip)
+
+            # sin flet-stt, el primer toque explica por que no hay voz
+            await app._listen()
+            check("sin voz avisa al pulsar",
+                  "no está disponible" in app.status.value, app.status.value)
+            check("microfono marcado sin voz", app.mic.icon == ft.Icons.MIC_OFF)
 
             # teclado: se escribe solo el numero, como en la ficha
             await app._handle_code("2432348", "teclado", force=True)
@@ -216,6 +230,27 @@ def main() -> int:
             check("dictado sin resultado avisa", "No se escuchó" in app.status.value,
                   app.status.value)
 
+            # --- vista "Ver datos" ------------------------------------- #
+            app._open_data()
+            await asyncio.sleep(0.05)
+            check("vista datos abierta", app.root.content is app.data_view)
+            check("lista con el catalogo", len(app.data_list.controls) == 3,
+                  f"{len(app.data_list.controls)}")
+            check("resumen con el total", "3 códigos" in app.data_count.value,
+                  app.data_count.value)
+            check("diagnostico presente", "Catálogo:" in app.data_info.value,
+                  app.data_info.value[:60])
+
+            app.data_search.value = "taladro"
+            app._on_data_search(SimpleNamespace(control=app.data_search))
+            await asyncio.sleep(0.05)
+            check("filtro en datos", "resultado" in app.data_count.value,
+                  app.data_count.value)
+            check("filtro deja el taladro", len(app.data_list.controls) >= 1)
+
+            app._close_data()
+            check("vuelve al escaner", app.root.content is app.main_view)
+
             if app.catalog is not None:
                 app.catalog.close()
 
@@ -244,6 +279,8 @@ def main() -> int:
             app2._on_detect(event)
             await asyncio.sleep(0.05)
             check("detectado por camara", app2.result_card.visible)
+            check("el codigo leido se escribe en la casilla",
+                  app2.field.value == "2432348", app2.field.value)
             check("camara detenida con panel abierto", app2.scanner.stopped == 1,
                   f"{app2.scanner.stopped}")
 

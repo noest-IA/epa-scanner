@@ -110,6 +110,21 @@ class EpaScanner:
         self._last_time = 0.0
         self._dialog_open = False
 
+        # Diagnostico en pantalla: sirve para saber que pasa en el telefono
+        # (permisos, ultima lectura, error de la voz) sin conectar un cable.
+        self.diag: dict[str, str] = {}
+
+        # Vista "Datos" (catalogo navegable + diagnostico).
+        self._datos_abiertos = False
+        self.data_query = ""
+        self.data_search: ft.TextField | None = None
+        self.data_list: ft.ListView | None = None
+        self.data_count: ft.Text | None = None
+        self.data_info: ft.Text | None = None
+        self.data_view: ft.Control | None = None
+        self.main_view: ft.Control | None = None
+        self.root: ft.Container | None = None
+
         self.scanner = self._make_scanner()
 
         self.stats = ft.Text(value="Cargando catálogo…", size=12, color=MUTED)
@@ -246,31 +261,213 @@ class EpaScanner:
                     spacing=0,
                     expand=True,
                 ),
+                ft.IconButton(
+                    ft.Icons.TABLE_ROWS,
+                    tooltip="Ver los datos del catálogo",
+                    on_click=self._open_data,
+                ),
                 self.torch_button,
             ],
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
-        page.add(
-            ft.SafeArea(
-                expand=True,
-                content=ft.Column(
-                    [
-                        header,
-                        self.preview,
-                        self.status,
-                        ft.Row(
-                            [self.field, self.mic, self.search_button],
-                            spacing=6,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
-                        self.recent_box,
-                    ],
-                    spacing=10,
-                    expand=True,
+        self.main_view = ft.Column(
+            [
+                header,
+                self.preview,
+                self.status,
+                ft.Row(
+                    [self.field, self.mic, self.search_button],
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-            )
+                self.recent_box,
+            ],
+            spacing=10,
+            expand=True,
         )
+        self.data_view = self._build_data_view()
+
+        self.root = ft.Container(expand=True, content=self.main_view)
+
+        page.add(ft.SafeArea(expand=True, content=self.root))
+
+    # ------------------------------------------------------------------ #
+    # vista "datos"
+    # ------------------------------------------------------------------ #
+    def _build_data_view(self) -> ft.Control:
+        self.data_search = ft.TextField(
+            label="Buscar por nombre, marca o número",
+            prefix_icon=ft.Icons.SEARCH,
+            dense=True,
+            border_radius=14,
+            on_change=self._on_data_search,
+        )
+        self.data_count = ft.Text("", size=12, color=MUTED)
+        self.data_list = ft.ListView(expand=True, spacing=4)
+        self.data_info = ft.Text("", size=11, color=MUTED, selectable=True)
+
+        return ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.IconButton(
+                            ft.Icons.ARROW_BACK,
+                            tooltip="Volver al escáner",
+                            on_click=self._close_data,
+                        ),
+                        ft.Text(
+                            "Datos del catálogo",
+                            size=20,
+                            weight=ft.FontWeight.BOLD,
+                            expand=True,
+                        ),
+                        ft.IconButton(
+                            ft.Icons.REFRESH,
+                            tooltip="Actualizar",
+                            on_click=self._refresh_data,
+                        ),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                self.data_search,
+                self.data_count,
+                ft.Container(expand=True, content=self.data_list),
+                ft.Container(
+                    bgcolor=CARD,
+                    border_radius=14,
+                    padding=10,
+                    content=ft.Column(
+                        [
+                            ft.Text(
+                                "Diagnóstico",
+                                size=11,
+                                weight=ft.FontWeight.BOLD,
+                                color=MUTED,
+                            ),
+                            self.data_info,
+                        ],
+                        spacing=4,
+                    ),
+                ),
+            ],
+            spacing=8,
+            expand=True,
+        )
+
+    def _open_data(self, _e=None) -> None:
+        self._datos_abiertos = True
+        if self.root is not None and self.data_view is not None:
+            self.root.content = self.data_view
+        self._camera("stop")
+        self._run(self._fill_data)
+
+    def _close_data(self, _e=None) -> None:
+        self._datos_abiertos = False
+        if self.root is not None and self.main_view is not None:
+            self.root.content = self.main_view
+        self._camera("start")
+        self.page.update()
+
+    def _on_data_search(self, e) -> None:
+        self.data_query = (e.control.value if e is not None else "") or ""
+        self._refresh_data()
+
+    def _refresh_data(self, _e=None) -> None:
+        self._run(self._fill_data)
+
+    async def _fill_data(self) -> None:
+        """Llena la lista con el catalogo y actualiza el diagnostico."""
+        if self.catalog is None:
+            if self.data_count is not None:
+                self.data_count.value = "El catálogo todavía no está cargado"
+            self.page.update()
+            return
+
+        query = self.data_query.strip()
+        try:
+            if query:
+                rows = self.catalog.search(query, limit=60)
+                total = len(rows)
+                texto = (
+                    f"{total} resultado(s) para «{query}»"
+                    if total
+                    else f"Sin resultados para «{query}»"
+                )
+            else:
+                rows = self.catalog.browse(limit=60)
+                info = self.catalog.stats()
+                total = info["products"]
+                texto = f"{total:,} códigos en el catálogo · mostrando {len(rows)}"
+        except Exception as exc:  # noqa: BLE001 - base dañada
+            log.exception("No se pudo leer el catalogo")
+            if self.data_count is not None:
+                self.data_count.value = f"No se pudo leer el catálogo: {exc}"
+            self.page.update()
+            return
+
+        if self.data_count is not None:
+            self.data_count.value = texto
+        if self.data_list is not None:
+            self.data_list.controls = [self._data_row(m) for m in rows]
+        if self.data_info is not None:
+            self.data_info.value = await self._diag_text()
+
+        # La pantalla de datos puede haberse cerrado mientras se leia la base.
+        if self._datos_abiertos:
+            self.page.update()
+
+    def _data_row(self, m: Match) -> ft.Control:
+        detalle = f"{m.sku} · {m.price_str}"
+        if not m.available:
+            detalle += " · agotado"
+        thumb = (
+            ft.Image(src=m.image_url, width=44, height=44, fit=ft.BoxFit.CONTAIN)
+            if m.image_url
+            else ft.Icon(ft.Icons.INVENTORY_2, color=MUTED)
+        )
+        return ft.Container(
+            bgcolor=CARD,
+            border_radius=12,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+            content=ft.ListTile(
+                leading=thumb,
+                title=ft.Text(m.title or m.sku, size=13, max_lines=2),
+                subtitle=ft.Text(detalle, size=11, color=MUTED),
+                on_click=lambda _e, match=m: self._show_match(match, "datos"),
+            ),
+        )
+
+    async def _diag_text(self) -> str:
+        """Lineas de diagnostico: catalogo, camara, voz y ultimo codigo."""
+        lineas: list[str] = []
+        if self.catalog is not None:
+            info = self.catalog.stats()
+            lineas.append(
+                f"Catálogo: {info['products']:,} códigos · {info.get('learned', 0)} vínculos"
+            )
+            lineas.append(f"Base: {self.catalog.db_path}")
+
+        if self.scanner is None:
+            lineas.append("Cámara: no disponible en esta plataforma")
+        else:
+            try:
+                st = await asyncio.wait_for(self.scanner.status(), timeout=6)
+                if isinstance(st, str):
+                    st = json.loads(st)
+                st = st or {}
+                lineas.append(
+                    "Cámara: "
+                    f"encendida={'sí' if st.get('running') else 'no'} · "
+                    f"permiso={'sí' if st.get('permission') else 'no'} · "
+                    f"error={st.get('error') or 'ninguno'}"
+                )
+            except Exception as exc:  # noqa: BLE001 - metodo nativo ausente
+                lineas.append(f"Cámara: sin respuesta ({exc})")
+
+        lineas.append(f"Voz: {self.diag.get('voz', 'sin probar')}")
+        lineas.append(f"Cámara: {self.diag.get('camara', 'sin lecturas todavía')}")
+        return "\n".join(lineas)
 
     # ------------------------------------------------------------------ #
     # arranque
@@ -289,8 +486,10 @@ class EpaScanner:
             self._set_status("Apunta al código de barras")
         else:
             self._set_status("Escribe el número o dictalo con el micrófono")
+        # La voz se prepara al pulsar el micrófono: asi el permiso no salta al
+        # abrir la app y una espera del sistema no deja la pantalla a medias.
+        self.diag["voz"] = "sin probar (toca el micrófono)"
         self.page.update()
-        await self._init_voice()
 
     def _refresh_stats(self) -> None:
         if self.catalog is None:
@@ -305,19 +504,29 @@ class EpaScanner:
         if not HAS_VOICE or flet_stt is None:
             self.mic.icon = ft.Icons.MIC_OFF
             self.mic.tooltip = "La voz no está disponible en esta versión"
+            self.diag["voz"] = "flet-stt no está instalado"
             return
         try:
             # FletStt() es un servicio: se registra solo en la pagina.
             self.stt = flet_stt.FletStt()
-            if not await self.stt.initialize():
+            ready = await asyncio.wait_for(self.stt.initialize(), timeout=20)
+            if not ready:
                 self.stt = None
                 self.mic.icon = ft.Icons.MIC_OFF
-                self.mic.tooltip = "Este teléfono no tiene reconocimiento de voz"
+                self.mic.tooltip = (
+                    "Este teléfono no tiene reconocimiento de voz. "
+                    "Instala «Google» y el idioma español en Ajustes → Voz."
+                )
+                self.diag["voz"] = "sin reconocedor en el teléfono"
+            else:
+                self.diag["voz"] = "listo"
+                self.mic.icon = ft.Icons.MIC
         except Exception as exc:  # noqa: BLE001 - permiso denegado o sin motor
             log.warning("Voz no disponible: %s", exc)
             self.stt = None
             self.mic.icon = ft.Icons.MIC_OFF
             self.mic.tooltip = "Activa el permiso de micrófono para dictar"
+            self.diag["voz"] = f"error: {exc}"
 
     # ------------------------------------------------------------------ #
     # utilidades
@@ -327,11 +536,19 @@ class EpaScanner:
         self.status.color = RED if error else MUTED
 
     def _run(self, coro_factory) -> None:
-        """Lanza una corrutina desde un manejador sincrono de Flet."""
+        """Lanza una corrutina desde un manejador sincrono de Flet.
+
+        `page.run_task` exige una *funcion* de corrutina (no la corrutina ya
+        creada ni un lambda), asi que se le pasa un envoltorio propio: pasarle
+        un lambda lanzaba TypeError y el manejador no llegaba a ejecutarse.
+        """
         try:
-            self.page.run_task(coro_factory)
+            self.page.run_task(self._await_task, coro_factory)
         except Exception:  # noqa: BLE001 - en pruebas no hay event loop
             log.debug("No se pudo lanzar la tarea", exc_info=True)
+
+    async def _await_task(self, coro_factory) -> None:
+        await coro_factory()
 
     # ------------------------------------------------------------------ #
     # camara
@@ -339,9 +556,13 @@ class EpaScanner:
     def _on_detect(self, e) -> None:
         if self._dialog_open:
             return
-        code, _fmt = parse_detection(getattr(e, "data", None))
-        if code:
-            self._run(lambda: self._handle_code(code, "camara"))
+        code, fmt = parse_detection(getattr(e, "data", None))
+        if not code:
+            log.info("Lectura sin valor: %r", getattr(e, "data", None))
+            return
+        log.info("Camara leyo %s (%s)", code, fmt)
+        self.diag["camara"] = f"última lectura: {code} ({fmt or 'sin formato'})"
+        self._run(lambda: self._handle_code(code, "camara"))
 
     def _camera(self, action: str) -> None:
         """Detiene o reanuda la camara (para no gastar bateria con un panel)."""
@@ -382,10 +603,13 @@ class EpaScanner:
     # voz
     # ------------------------------------------------------------------ #
     async def _listen(self, _e=None) -> None:
+        # Si al arrancar no estaba disponible, se reintenta al pulsar: el
+        # permiso del micrófono puede concederse después de abrir la app.
         if self.stt is None:
-            self._set_status(
-                self.mic.tooltip or "La voz no está disponible. Usa el teclado."
-            )
+            await self._init_voice()
+        if self.stt is None:
+            reason = self.mic.tooltip or self.diag.get("voz")
+            self._set_status(reason or "La voz no está disponible. Usa el teclado.", error=True)
             self.page.update()
             return
 
@@ -396,23 +620,28 @@ class EpaScanner:
         error = ""
         try:
             heard = await self.stt.recognize_once(
-                timeout=15, locale_id="es_VE", listen_mode="search"
+                timeout=15,
+                locale_id="es_VE",
+                listen_mode="confirmation",
+                fallback_to_online=True,
             )
         except Exception as exc:  # noqa: BLE001 - timeout, sin voz, sin permiso
             error = str(exc)
+            log.info("Dictado es-VE falló: %s", error)
             # Algunos telefonos no tienen el paquete es-VE: se reintenta con el
             # idioma del sistema antes de rendirse.
-            if "locale" in error.lower() or "language" in error.lower():
-                try:
-                    heard = await self.stt.recognize_once(
-                        timeout=15, listen_mode="search"
-                    )
-                    error = ""
-                except Exception as exc2:  # noqa: BLE001
-                    error = str(exc2)
-            log.info("Dictado sin resultado: %s", error)
+            try:
+                heard = await self.stt.recognize_once(
+                    timeout=15, listen_mode="confirmation", fallback_to_online=True
+                )
+                error = ""
+            except Exception as exc2:  # noqa: BLE001
+                error = str(exc2)
+                log.info("Dictado con idioma del sistema falló: %s", error)
         finally:
             self.mic.icon = ft.Icons.MIC
+
+        self.diag["voz"] = f"oído: {heard!r}" + (f" · error: {error}" if error else "")
 
         digits = a_digitos(heard or "")
         if digits:
@@ -445,6 +674,13 @@ class EpaScanner:
         if not force and code == self._last_code and now - self._last_time < 3.0:
             return
         self._last_code, self._last_time = code, now
+
+        # Lo leido se escribe en la casilla: el usuario ve que la lectura
+        # llego y puede corregirla a mano si hace falta.
+        if source in ("camara", "voz"):
+            digits = "".join(ch for ch in code if ch.isdigit())
+            if digits:
+                self.field.value = digits
 
         if self.catalog is None:
             self._set_status("El catálogo no está disponible", error=True)
