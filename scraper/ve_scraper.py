@@ -2,9 +2,9 @@
 """
 Extractor del catalogo de EPA Venezuela (ve.epaenlinea.com).
 
-A diferencia de Costa Rica (Shopify), Venezuela corre Magento y expone su
-catalogo por GraphQL. El campo `sku` es exactamente el "Código:" que muestra
-la ficha del producto, con el formato que usa la tienda:
+El sitio corre Magento y expone el catalogo por GraphQL. El campo `sku` es
+exactamente el "Código:" que muestra la ficha del producto, con el formato que
+usa la tienda:
 
     VE-2432348        0208214-2        Kit1957333+PuertaCarmelblanco+...
 

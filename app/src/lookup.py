@@ -83,17 +83,13 @@ class Match:
             return self.link
         if not self.handle:
             return ""
-        base = "https://cr.epaenlinea.com/products/"
-        if self.country.upper() == "VE":
-            return f"https://ve.epaenlinea.com/{self.handle}"
-        return f"{base}{self.handle}"
+        return f"https://ve.epaenlinea.com/{self.handle}"
 
     @property
     def price_str(self) -> str:
         if self.price is None:
             return "-"
-        symbol = {"USD": "$", "CRC": "₡", "GTQ": "Q", "HNL": "L", "NIO": "C$",
-                  "DOP": "RD$"}.get(self.currency.upper(), "")
+        symbol = {"USD": "$"}.get(self.currency.upper(), "")
         if symbol:
             return f"{symbol}{self.price:,.2f}"
         return f"{self.currency} {self.price:,.2f}".strip()
@@ -124,7 +120,7 @@ class Catalog:
         if not self.db_path.exists():
             raise FileNotFoundError(
                 f"No existe {self.db_path}. Ejecuta primero: "
-                f"python scraper/epa_scraper.py"
+                f"python scraper/ve_scraper.py"
             )
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row

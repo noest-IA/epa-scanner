@@ -40,7 +40,6 @@ lo embeben en un código más largo.
 ```
 epa-scanner/
   scraper/ve_scraper.py        extractor Venezuela (Magento GraphQL) -> SQLite + CSV
-  scraper/epa_scraper.py       esquema de la base + extractor Shopify (referencia)
   app/src/main.py              interfaz Flet (cámara + voz + teclado)
   app/src/lookup.py            motor de resolución (interno + externo)
   app/src/paths.py             base del APK: CSV de assets -> SQLite local

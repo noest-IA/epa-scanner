@@ -1,6 +1,6 @@
 [project]
 name = "epa-scanner"
-version = "0.3.0"
+version = "1.0.0"
 description = "Escaner de codigos de productos EPA Venezuela"
 requires-python = ">=3.11"
 authors = [{ name = "EPA Scanner" }]
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [tool.flet]
-org = "cr.epascanner"
+org = "ve.epascanner"
 product = "Escaner EPA"
 company = "EPA Scanner"
 copyright = "Copyright (C) 2026"

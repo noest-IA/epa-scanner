@@ -13,68 +13,41 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scraper"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src"))
 
-from epa_scraper import SCHEMA  # noqa: E402
+from ve_scraper import SCHEMA  # noqa: E402
 from lookup import Catalog, gtin_check_ok  # noqa: E402
 
 import sqlite3  # noqa: E402
 
 
 def build_fixture(path: Path) -> None:
+    """Base con el esquema real de Venezuela (catalog + ean_map + meta)."""
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
 
-    products = [
-        # (product_id, handle, title, vendor, tags, sku, price, available)
-        (1, "taladro-18v", "Taladro inalambrico 18 V", "DeWalt",
-         '["Herramientas"]', "100024880", 61902.65, 1),
-        (2, "llaneta-9", "Llaneta dentada 9\\\"", "Workpro",
-         '["Herramientas"]', "100024286", 1836.28, 0),
-        (3, "taladro-18v-dup", "Taladro inalambrico 18 V (oferta)", "DeWalt",
-         '["Herramientas"]', "100024880", 58990.00, 1),
-    ]
-    for pid, handle, title, vendor, tags, sku, price, avail in products:
-        conn.execute(
-            "INSERT INTO raw_products(product_id, handle, title, vendor, tags) "
-            "VALUES(?,?,?,?,?)",
-            (pid, handle, title, vendor, tags),
-        )
-        conn.execute(
-            "INSERT INTO raw_variants(variant_id, product_id, sku, sku_norm, price, "
-            "available) VALUES(?,?,?,?,?,?)",
-            (pid * 10, pid, sku, sku, price, avail),
-        )
-        conn.execute(
-            "INSERT INTO image(product_id, position, url) VALUES(?,?,?)",
-            (pid, 1, f"https://cdn.example/{sku}.jpg"),
-        )
-    conn.commit()
-
-    # replicamos lo que hace rebuild_catalog del scraper
-    conn.execute(
-        """
-        INSERT INTO catalog(sku, title, vendor, category, price, available,
-                            product_id, handle, image_url)
-        SELECT sku, title, vendor, category, price, available, product_id, handle,
-               image_url
-        FROM (
-            SELECT v.sku_norm AS sku, p.title, p.vendor,
-                   json_extract(p.tags, '$[0]') AS category, v.price, v.available,
-                   p.product_id, p.handle,
-                   (SELECT i.url FROM image i WHERE i.product_id = p.product_id
-                     ORDER BY i.position LIMIT 1) AS image_url,
-                   ROW_NUMBER() OVER (PARTITION BY v.sku_norm
-                       ORDER BY v.available DESC, v.price ASC) AS rn
-            FROM raw_variants v JOIN raw_products p ON p.product_id = v.product_id
-        ) WHERE rn = 1
-        """
-    )
-    conn.commit()
-
-    # articulo de Venezuela: el codigo es alfanumerico, como en la ficha real
-    conn.execute(
-        "INSERT INTO catalog(sku, title, vendor, category, subcategory, price, "
-        "currency, available, product_id, handle, image_url, url, country) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    # (sku, title, vendor, category, subcategory, price, available, handle, url)
+    rows = [
+        (
+            "100024880",
+            "Taladro inalambrico 18 V",
+            "DeWalt",
+            "Herramientas",
+            "Taladros",
+            58990.00,
+            1,
+            "taladro-inalambrico-18-v.html",
+            "https://ve.epaenlinea.com/taladro-inalambrico-18-v.html",
+        ),
+        (
+            "100024286",
+            'Llaneta dentada 9"',
+            "Workpro",
+            "Herramientas",
+            "Discos y llanetas",
+            1836.28,
+            0,
+            "llaneta-dentada-9.html",
+            "https://ve.epaenlinea.com/llaneta-dentada-9.html",
+        ),
         (
             "VE-2432348",
             "Grifería para lavamanos monomando cuello recto negro mate",
@@ -82,14 +55,37 @@ def build_fixture(path: Path) -> None:
             "Baños",
             "Grifería lavamanos",
             35.9,
-            "USD",
             1,
-            4,
             "griferia-para-lavamanos-monomando-cuello-recto-negro-mate.html",
-            "https://ve.example/2432348.jpg",
             "https://ve.epaenlinea.com/griferia-para-lavamanos-monomando-cuello-recto-negro-mate.html",
-            "VE",
         ),
+    ]
+    for sku, title, vendor, cat, sub, price, avail, handle, url in rows:
+        conn.execute(
+            "INSERT INTO catalog(sku, title, vendor, category, subcategory, price, "
+            "currency, available, handle, image_url, url, country) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                sku,
+                title,
+                vendor,
+                cat,
+                sub,
+                price,
+                "USD",
+                avail,
+                handle,
+                "https://ve.example/" + sku + ".jpg",
+                url,
+                "VE",
+            ),
+        )
+
+    # El mismo sku dos veces: la clave primaria deja una sola fila.
+    conn.execute(
+        "INSERT OR IGNORE INTO catalog(sku, title, price, available, country) "
+        "VALUES(?,?,?,?,?)",
+        ("100024880", "Taladro inalambrico 18 V (oferta)", 56990.00, 1, "VE"),
     )
     conn.commit()
     conn.close()
@@ -115,7 +111,7 @@ def main() -> int:
         m = cat.resolve("100024880")
         check("codigo interno -> sku", (m and m.sku, m and m.matched_by),
               ("100024880", "sku"))
-        check("dedupe elige el disponible mas barato", m and round(m.price, 2),
+        check("dedupe: un sku repetido queda una sola fila", m and round(m.price, 2),
               58990.00)
 
         # 2. codigo interno con guiones/espacios (OCR sucio)

@@ -25,16 +25,9 @@ log = logging.getLogger("paths")
 DB_NAME = "epa_ve.sqlite"
 CSV_GLOB = "epa_ve.csv"
 
-CURRENCY_BY_COUNTRY = {
-    "cr": "CRC",
-    "ve": "USD",
-    "gt": "GTQ",
-    "sv": "USD",
-    "hn": "HNL",
-    "ni": "NIO",
-    "pa": "USD",
-    "do": "DOP",
-}
+# La app trabaja solo con el catalogo de Venezuela.
+COUNTRY = "VE"
+CURRENCY = "USD"
 
 HERE = Path(__file__).resolve().parent
 
@@ -134,14 +127,7 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _country_from_name(name: str) -> str:
-    stem = Path(name).stem  # epa_ve
-    return stem.split("_")[-1].upper() if "_" in stem else ""
-
-
 def _read_rows(csv_path: Path) -> list[tuple]:
-    country = _country_from_name(csv_path.name)
-    default_currency = CURRENCY_BY_COUNTRY.get(country.lower(), "")
     rows: list[tuple] = []
 
     with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
@@ -162,13 +148,13 @@ def _read_rows(csv_path: Path) -> list[tuple]:
                 row.get("categoria") or "",
                 row.get("subcategoria") or "",
                 price,
-                (row.get("moneda") or default_currency).strip(),
+                (row.get("moneda") or CURRENCY).strip(),
                 1 if available in ("1", "True", "true") else 0,
                 None,
                 row.get("handle") or "",
                 row.get("imagen") or "",
                 row.get("enlace") or "",
-                (row.get("pais") or country).strip(),
+                (row.get("pais") or COUNTRY).strip(),
                 row.get("actualizado") or "",
             ))
     return rows
