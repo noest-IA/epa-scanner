@@ -10,6 +10,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
@@ -215,9 +216,13 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
         InputImage.fromFilePath(foto.path),
       );
       try {
-        await foto.delete();
+        // La foto es temporal: si no se borra, ocupa varios MB por minuto.
+        final File archivo = File(foto.path);
+        if (await archivo.exists()) {
+          await archivo.delete();
+        }
       } catch (_) {
-        // El archivo temporal lo limpia el sistema.
+        // El sistema limpia la cache si no se puede borrar.
       }
       _emit(codes);
     } catch (error) {
