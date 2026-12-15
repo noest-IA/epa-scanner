@@ -101,7 +101,7 @@ class SttRoto:
     def page(self):
         return object()
 
-    async def initialize(self) -> bool:
+    async def initialize(self, **_opciones) -> bool:
         raise ValueError("motor ausente")
 
     async def has_permission(self) -> bool:
@@ -114,15 +114,29 @@ class FakeStt:
         self.said = said
         self.fail = fail
         self.ready = 0
+        self.offline = "unavailable"
+        self.options: dict = {}
+        self.stopped = 0
+        self.cancelled = 0
 
-    async def initialize(self) -> bool:
+    async def initialize(self, **_opciones) -> bool:
         self.ready += 1
         return True
 
-    async def recognize_once(self, **_options):
+    async def offline_status(self, _locale: str = "") -> str:
+        return self.offline
+
+    async def recognize_once(self, **options):
+        self.options = options
         if self.fail:
             raise app_module.flet_stt.SttError(self.fail)
         return self.said
+
+    async def stop(self) -> None:
+        self.stopped += 1
+
+    async def cancel(self) -> None:
+        self.cancelled += 1
 
 
 def main() -> int:
@@ -255,6 +269,38 @@ def main() -> int:
             await app._listen()
             check("dictado sin resultado avisa", "No se escuchó" in app.status.value,
                   app.status.value)
+
+            # lo que se va oyendo se muestra sin esperar al final
+            app._on_partial(
+                SimpleNamespace(data=json.dumps({"text": "dos cuatro tres"}))
+            )
+            check("parcial muestra los digitos", "Oigo: 243" in app.status.value,
+                  app.status.value)
+
+            # el segundo toque deja de escuchar y conserva lo ya oido
+            stt_parar = FakeStt(said="2432348")
+            app.stt = stt_parar
+            app._listening = True
+            app._mic_pressed()
+            await asyncio.sleep(0.1)
+            check("segundo toque detiene la escucha", stt_parar.stopped == 1,
+                  f"stop={stt_parar.stopped} cancel={stt_parar.cancelled}")
+            check("microfono listo tras detener", app.mic.icon == ft.Icons.MIC,
+                  app.mic.icon)
+            app._listening = False
+
+            # numero leido del texto impreso que no existe: avisa sin panel
+            app._close_sheet()
+            await app._handle_code("9999999", "camara", force=True, via_text=True)
+            check("texto desconocido no abre vincular", not app.link_panel.visible)
+            check("texto desconocido avisa",
+                  "no está en el catálogo" in app.status.value, app.status.value)
+
+            # el mismo numero leido del texto si encuentra el articulo
+            await app._handle_code("2432348", "camara", force=True, via_text=True)
+            check("texto leido encuentra el articulo",
+                  "VE-2432348" in app.result_meta.value, app.result_meta.value)
+            app._close_sheet()
 
             # --- vista "Ver datos" ------------------------------------- #
             app._open_data()

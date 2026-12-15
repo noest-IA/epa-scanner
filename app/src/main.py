@@ -114,6 +114,13 @@ class EpaScanner:
         # (permisos, ultima lectura, error de la voz) sin conectar un cable.
         self.diag: dict[str, str] = {}
 
+        # Estado de la voz: mientras se escucha, el microfono hace de boton de
+        # parada, asi que hay que saber si hay una escucha en curso.
+        self._listening = False
+        self._stopping = False
+        self._offline_voice = False
+        self._partial = ""
+
         # Vista "Datos" (catalogo navegable + diagnostico).
         self._datos_abiertos = False
         self.data_query = ""
@@ -170,7 +177,7 @@ class EpaScanner:
             bgcolor=ACCENT,
             icon_color=ft.Colors.BLACK,
             tooltip="Dictar el número",
-            on_click=self._listen,
+            on_click=self._mic_pressed,
         )
         self.search_button = ft.IconButton(
             ft.Icons.SEARCH,
@@ -473,13 +480,19 @@ class EpaScanner:
                         "Lector: "
                         f"fotogramas={st.get('frames', 0)} · "
                         f"fotos={st.get('shots', 0)} · "
+                        f"barras={st.get('codes', 0)} · "
+                        f"textos={st.get('texts', 0)} · "
                         f"lecturas={st.get('detections', 0)} · "
                         f"stream={'sí' if st.get('streaming') else 'no'}"
                     )
+                    if st.get("last_text"):
+                        lineas.append(f"Último número leído: {st.get('last_text')}")
             except Exception as exc:  # noqa: BLE001 - metodo nativo ausente
                 lineas.append(f"Cámara: sin respuesta ({exc})")
 
         lineas.append(f"Voz: {self.diag.get('voz', 'sin probar')}")
+        if self.diag.get("voz_offline"):
+            lineas.append(f"Voz sin internet: {self.diag['voz_offline']}")
         lineas.append(f"Cámara: {self.diag.get('camara', 'sin lecturas todavía')}")
         return "\n".join(lineas)
 
@@ -535,13 +548,16 @@ class EpaScanner:
             except Exception as exc:  # noqa: BLE001 - extension sin respuesta
                 cam = f"cam: sin respuesta ({type(exc).__name__})"
 
-        voz = "lista" if self.stt is not None else self.diag.get("voz", "sin probar")
+        voz = "escuchando" if self._listening else (
+            "lista" if self.stt is not None else self.diag.get("voz", "sin probar")
+        )
         fotos = st.get("shots", 0)
         fotogramas = st.get("frames", 0)
-        lecturas = max(self._detect_count, int(st.get("detections", 0) or 0))
+        barras = st.get("codes", 0)
+        textos = st.get("texts", 0)
         texto = (
-            f"{cam} · fotogramas={fotogramas} fotos={fotos} lecturas={lecturas}"
-            f" · voz: {voz}"
+            f"{cam} · fotogramas={fotogramas} fotos={fotos}"
+            f" · barras={barras} textos={textos} · voz: {voz}"
         )
         # Si llegan eventos pero no se pueden interpretar, el texto crudo lo
         # delata: es la diferencia entre «no llega nada» y «llega mal».
@@ -585,7 +601,12 @@ class EpaScanner:
             except Exception as exc:  # noqa: BLE001 - servicio sin montar
                 raise RuntimeError(f"servicio sin montar: {exc}") from exc
 
-            ready = await asyncio.wait_for(servicio.initialize(), timeout=25)
+            # 8 s de margen para el resultado final: con los 2 s de fabrica se
+            # perdian dictados buenos cuando el telefono tardaba en cerrar la
+            # frase, y eso se veia como «no se escucho nada».
+            ready = await asyncio.wait_for(
+                servicio.initialize(final_timeout_seconds=8.0), timeout=30
+            )
             if not ready:
                 self.stt = None
                 self.mic.icon = ft.Icons.MIC_OFF
@@ -595,6 +616,25 @@ class EpaScanner:
                 )
                 self.diag["voz"] = "sin reconocedor en el teléfono"
                 return
+
+            # Texto que va llegando mientras se habla: es la prueba visible de
+            # que el microfono si esta oyendo.
+            try:
+                servicio.on_result = self._on_partial
+            except Exception:  # noqa: BLE001 - version sin ese evento
+                log.debug("flet-stt sin on_result", exc_info=True)
+
+            # Si el telefono tiene el modelo de espanol descargado se puede
+            # dictar sin internet (on_device); si no, se usa el del sistema.
+            self._offline_voice = False
+            try:
+                estado = await asyncio.wait_for(
+                    servicio.offline_status("es_VE"), timeout=8
+                )
+                self._offline_voice = estado in ("installed", "available")
+                self.diag["voz_offline"] = str(estado)
+            except Exception as exc:  # noqa: BLE001 - consulta opcional
+                self.diag["voz_offline"] = f"sin respuesta ({type(exc).__name__})"
 
             self.diag["voz"] = "listo"
             self.mic.icon = ft.Icons.MIC
@@ -664,7 +704,9 @@ class EpaScanner:
         log.info("Camara leyo %s (%s)", code, fmt)
         self._detect_count += 1
         self.diag["camara"] = f"última lectura: {code} ({fmt or 'sin formato'})"
-        await self._handle_code(code, "camara")
+        # Un número leído del texto impreso no se abre como «vincular» si no
+        # existe: sería un panel por cada cifra que pase por delante.
+        await self._handle_code(code, "camara", via_text=fmt == "texto")
 
     def _camera(self, action: str) -> None:
         """Detiene o reanuda la camara (para no gastar bateria con un panel)."""
@@ -704,41 +746,124 @@ class EpaScanner:
     # ------------------------------------------------------------------ #
     # voz
     # ------------------------------------------------------------------ #
+    def _on_partial(self, e) -> None:
+        """Muestra lo que el teléfono va oyendo, sin esperar al final."""
+        try:
+            datos = json.loads(getattr(e, "data", "") or "{}")
+        except ValueError:
+            return
+        if not isinstance(datos, dict):
+            return
+        texto = str(datos.get("text") or "").strip()
+        if not texto or texto == self._partial:
+            return
+        self._partial = texto
+        self.diag["voz"] = f"oyendo: {texto!r}"
+        numeros = a_digitos(texto)
+        self._set_status(f"Oigo: {numeros or texto}")
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001 - pagina cerrándose
+            log.debug("Sin página para el texto parcial", exc_info=True)
+
+    def _mic_pressed(self, _e=None) -> None:
+        """Un toque empieza a escuchar; otro toque deja de escuchar.
+
+        La escucha se lanza como tarea: si se esperara entera dentro del
+        manejador, el segundo toque no llegaría hasta que terminara sola, que
+        es justo lo que se quiere poder cortar.
+        """
+        if self._listening:
+            self._set_status("Dejando de escuchar…")
+            self.page.update()
+            self._run(self._stop_listening)
+            return
+        self._run(self._listen)
+
+    async def _stop_listening(self) -> None:
+        """Corta el dictado conservando lo que ya se oyó."""
+        self._stopping = True
+        servicio = self.stt
+        if servicio is None:
+            return
+        for accion in ("stop", "cancel"):
+            try:
+                await asyncio.wait_for(getattr(servicio, accion)(), timeout=6)
+                return
+            except Exception as exc:  # noqa: BLE001 - se prueba la otra
+                log.info("No se pudo %s la escucha: %s", accion, exc)
+
     async def _listen(self, _e=None) -> None:
+        """Dicta el número del artículo con el reconocedor del teléfono."""
+        if self._listening:
+            return
+        self._listening = True
+        self._stopping = False
+        self._partial = ""
         # Si al arrancar no estaba disponible, se reintenta al pulsar: el
         # permiso del micrófono puede concederse después de abrir la app.
         if self.stt is None:
             await self._init_voice()
-        if self.stt is None:
-            reason = self.diag.get("voz") or self.mic.tooltip
-            self._set_status(
-                f"Voz no disponible · {reason}" if reason else
-                "La voz no está disponible. Usa el teclado.",
-                error=True,
-            )
-            self.page.update()
-            return
+        try:
+            if self.stt is None:
+                reason = self.diag.get("voz") or self.mic.tooltip
+                self._set_status(
+                    f"Voz no disponible · {reason}" if reason else
+                    "La voz no está disponible. Usa el teclado.",
+                    error=True,
+                )
+                self.page.update()
+                return
 
-        self.mic.icon = ft.Icons.GRAPHIC_EQ
-        self._set_status("Escuchando… di el número del artículo")
-        self.page.update()
+            self.mic.icon = ft.Icons.STOP
+            self.mic.bgcolor = RED
+            self.mic.tooltip = "Toca para dejar de escuchar"
+            self._set_status("Escuchando… di el número (toca ⏹ para parar)")
+            self.page.update()
+
+            await self._dictar()
+        finally:
+            self._listening = False
+            self._stopping = False
+            # Sin motor de voz el icono queda marcado: es la pista de que hay
+            # que instalarlo, no un boton normal.
+            self.mic.icon = ft.Icons.MIC if self.stt is not None else ft.Icons.MIC_OFF
+            self.mic.bgcolor = ACCENT
+            self.mic.tooltip = (
+                "Dictar el número" if self.stt is not None else self.mic.tooltip
+            )
+            try:
+                self.page.update()
+            except Exception:  # noqa: BLE001 - pagina cerrándose
+                log.debug("Sin página al cerrar el dictado", exc_info=True)
+
+    async def _dictar(self) -> None:
+        """Una escucha; solo se reintenta si el fallo es del motor o idioma."""
         heard = ""
         error = ""
-        # Varios intentos, del mas estricto al mas permisivo: primero en el
-        # propio telefono (sin internet), luego con el paquete es-VE y por
-        # ultimo con el idioma del sistema. Muchos fallos son solo el modelo
-        # es-VE ausente, y asi se resuelven solos.
-        intentos = (
-            {"locale_id": "es_VE", "on_device": True, "fallback_to_online": True},
-            {"locale_id": "es_VE", "fallback_to_online": True},
-            {"fallback_to_online": True},
-        )
+        # Primero como está configurado el teléfono; si el motor rechaza el
+        # idioma, se prueba sin pedirlo. No se encadenan más intentos: tres
+        # escuchas seguidas parecían «la voz no funciona».
+        intentos: list[dict] = [{"locale_id": "es_VE"}]
+        if self._offline_voice:
+            intentos.insert(
+                0,
+                {
+                    "locale_id": "es_VE",
+                    "on_device": True,
+                    "fallback_to_online": True,
+                },
+            )
+        intentos.append({})
+
         for numero, opciones in enumerate(intentos, start=1):
             try:
                 heard = await self.stt.recognize_once(
-                    timeout=12,
+                    timeout=45,
                     listen_mode="confirmation",
-                    pause_for_seconds=4,
+                    listen_for_seconds=25,
+                    pause_for_seconds=5,
+                    partial_results=True,
                     **opciones,
                 )
                 if heard:
@@ -747,19 +872,39 @@ class EpaScanner:
             except Exception as exc:  # noqa: BLE001 - timeout, sin voz, sin permiso
                 error = str(exc)
                 log.info("Dictado intento %s falló: %s", numero, error)
-                if "busy" in error.lower():
-                    await asyncio.sleep(0.8)
-                if numero == 1:
-                    self._set_status("Sigo escuchando… repite el número")
-                    self.page.update()
-        self.mic.icon = ft.Icons.MIC
+                if self._stopping:
+                    break
+                # Un «no_result» significa que sí escuchó y no hubo números:
+                # repetir la escucha molesta y no arregla nada.
+                mensaje = error.lower()
+                motor = any(
+                    pista in mensaje
+                    for pista in (
+                        "language",
+                        "locale",
+                        "not supported",
+                        "unavailable",
+                        "busy",
+                        "no_recognizer",
+                    )
+                )
+                if not motor:
+                    break
+                self._set_status("Sigo escuchando… repite el número")
+                self.page.update()
 
-        self.diag["voz"] = f"oído: {heard!r}" + (f" · error: {error}" if error else "")
+        self.diag["voz"] = (
+            f"oído: {heard!r}" if heard else f"sin resultado ({error})"
+        ) + (" · sin internet" if self._offline_voice else "")
 
         digits = a_digitos(heard or "")
         if digits:
             self.field.value = digits
             await self._handle_code(digits, "voz", force=True)
+            return
+
+        if self._stopping and not heard:
+            self._set_status("Dictado detenido. Escribe el número.")
             return
 
         message = error.lower()
@@ -771,13 +916,12 @@ class EpaScanner:
             )
         else:
             self._set_status(f'No entendí un número: "{heard}"', error=True)
-        self.page.update()
 
     # ------------------------------------------------------------------ #
     # resolucion
     # ------------------------------------------------------------------ #
     async def _handle_code(
-        self, code: str, source: str = "", force: bool = False
+        self, code: str, source: str = "", force: bool = False, via_text: bool = False
     ) -> None:
         code = (code or "").strip()
         if not code:
@@ -815,6 +959,9 @@ class EpaScanner:
         if match:
             self._add_history(match, code)
             self._show_match(match, source)
+        elif via_text:
+            # Leído del texto impreso: se avisa sin abrir el panel de vincular.
+            self._set_status(f"Leí {code}, pero no está en el catálogo")
         else:
             self._show_unknown(code)
         self.page.update()

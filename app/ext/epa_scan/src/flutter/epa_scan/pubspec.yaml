@@ -1,6 +1,6 @@
 name: epa_scan
-description: Lector de codigos de barras (ML Kit) para el escaner de EPA.
-version: 0.3.0
+description: Lector de codigos (barras y numero impreso) para el escaner de EPA.
+version: 0.4.0
 publish_to: none
 
 environment:
@@ -12,4 +12,8 @@ dependencies:
     sdk: flutter
   flet: ^1.1.4
   camera: ^0.11.4
+  # Los dos lectores son de ML Kit y vienen dentro del APK: sin internet.
   google_mlkit_barcode_scanning: ^0.15.0
+  # 0.16.x comparte google_mlkit_commons ^0.12.0 con el lector de barras;
+  # 0.17+ exige Dart 3.12 y el Flutter del build no llega.
+  google_mlkit_text_recognition: ^0.16.0

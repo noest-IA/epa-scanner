@@ -1,12 +1,18 @@
-// Camara + lector de codigos de barras para el escaner de EPA.
+// Camara + lector para el escaner de EPA.
 //
-// No se usa el analizador del paquete de la camara: aqui se toman los
-// fotogramas y se pasan a ML Kit (que viene dentro del APK y funciona sin
-// internet). Si el telefono no entrega fotogramas en stream, la app cambia
-// sola a "modo foto": captura una imagen cada poco y la decodifica igual.
+// Dos lectores, los dos dentro del APK y sin internet:
+//   * codigo de barras (ML Kit Barcode): etiquetas de fabricante / EAN.
+//   * texto impreso  (ML Kit Text Recognition): el numero del articulo
+//     (por ejemplo "2432348" de VE-2432348), que casi nunca lleva codigo de
+//     barras propio: va escrito en la etiqueta de la estanteria.
 //
-// El widget dibuja ademas un contador visible (fotos/lecturas) para poder
-// diagnosticar desde la propia pantalla, sin conectar el telefono a nada.
+// Se usan fotos (no solo el flujo de video) porque la foto llega con toda la
+// resolucion y con la rotacion ya corregida por la camara: es lo que hace que
+// el texto pequeno se pueda leer. El flujo de video se mantiene para que el
+// codigo de barras responda al instante.
+//
+// El widget dibuja un contador visible (fotogramas/fotos/barras/textos) para
+// poder diagnosticar desde la propia pantalla, sin conectar el telefono.
 
 import 'dart:async';
 import 'dart:convert';
@@ -17,6 +23,7 @@ import 'package:camera/camera.dart';
 import 'package:flet/flet.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
+import 'package:google_mlkit_text_recognition/text_recognition.dart';
 
 class Extension extends FletExtension {
   @override
@@ -38,8 +45,16 @@ class ScanView extends StatefulWidget {
 }
 
 class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
-  final BarcodeScanner _scanner = BarcodeScanner(
+  // Un lector para el video y otro para las fotos: asi la foto (que tarda mas)
+  // no deja sin analizar los fotogramas.
+  final BarcodeScanner _bars = BarcodeScanner(
     formats: const <BarcodeFormat>[BarcodeFormat.all],
+  );
+  final BarcodeScanner _barsFoto = BarcodeScanner(
+    formats: const <BarcodeFormat>[BarcodeFormat.all],
+  );
+  final TextRecognizer _ocr = TextRecognizer(
+    script: TextRecognitionScript.latin,
   );
 
   CameraController? _camera;
@@ -47,20 +62,31 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
   Timer? _watchdog;
 
   bool _opening = false;
-  bool _busy = false;
   bool _disposed = false;
   bool _streaming = false;
   bool _permissionDenied = false;
   bool _resumeOnForeground = true;
   bool _torchOn = false;
+  bool _busyFrame = false;
+  bool _busyShot = false;
 
   String _error = "";
   String _lastCode = "";
+  String _lastText = "";
   int _frames = 0;
   int _shots = 0;
+  int _codes = 0;
+  int _texts = 0;
+  int _ocrReads = 0;
   int _detections = 0;
+  int _photoFails = 0;
   DateTime _lastFrame = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastAnalysis = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // Un numero leido por OCR solo se publica si aparece en dos fotos seguidas:
+  // asi no se dispara una busqueda por cualquier cifra que pase por delante.
+  final Map<String, int> _textHits = <String, int>{};
+  static final RegExp _numero = RegExp(r'(?<!\d)(\d{6,9})(?!\d)');
 
   @override
   void initState() {
@@ -76,7 +102,9 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.control.removeInvokeMethodListener(_invoke);
     unawaited(_teardown());
-    unawaited(_scanner.close());
+    unawaited(_bars.close());
+    unawaited(_barsFoto.close());
+    unawaited(_ocr.close());
     super.dispose();
   }
 
@@ -136,7 +164,7 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
       }
       final CameraController cam = CameraController(
         chosen,
-        ResolutionPreset.medium,
+        ResolutionPreset.veryHigh,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
@@ -149,7 +177,13 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
       _error = "";
       _permissionDenied = false;
 
-      // Primero se intenta el flujo de fotogramas (sin sonido de obturador).
+      try {
+        await cam.setFocusMode(FocusMode.auto);
+      } catch (_) {
+        // Algunos telefonos no dejan cambiar el enfoque: sigue el automatico.
+      }
+
+      // El video solo lee codigos de barras; el texto va por las fotos.
       try {
         await cam.startImageStream(_onFrame);
         _streaming = true;
@@ -161,9 +195,7 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
         const Duration(seconds: 2),
         (_) => _checkStream(),
       );
-      if (!_streaming) {
-        _startPhotoMode();
-      }
+      _startPhotoMode();
       if (mounted) {
         setState(() {});
       }
@@ -179,7 +211,7 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
     }
   }
 
-  /// Si el stream no trae fotogramas, se cambia a capturar fotos.
+  /// Si el flujo no trae fotogramas, se anota (la foto sigue funcionando).
   void _checkStream() {
     if (_streaming &&
         _camera != null &&
@@ -189,14 +221,17 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
       if (cam != null) {
         unawaited(cam.stopImageStream().catchError((Object _) {}));
       }
-      _startPhotoMode();
+      if (mounted) {
+        setState(() {});
+      }
     }
   }
 
+  /// Las fotos van siempre encendidas: son las que leen el numero impreso.
   void _startPhotoMode() {
     _photoTimer?.cancel();
     _photoTimer = Timer.periodic(
-      const Duration(milliseconds: 1200),
+      const Duration(milliseconds: 1600),
       (_) => unawaited(_shoot()),
     );
     unawaited(_shoot());
@@ -205,44 +240,99 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
   // -- captura y decodificacion ------------------------------------------ //
   Future<void> _shoot() async {
     final CameraController? cam = _camera;
-    if (cam == null || !cam.value.isInitialized || _busy || _disposed) {
+    if (cam == null || !cam.value.isInitialized || _busyShot || _disposed) {
       return;
     }
-    _busy = true;
+    _busyShot = true;
+    String ruta = "";
     try {
-      final foto = await cam.takePicture();
+      final XFile foto = await cam.takePicture();
+      ruta = foto.path;
       _shots++;
-      final List<Barcode> codes = await _scanner.processImage(
-        InputImage.fromFilePath(foto.path),
-      );
-      try {
-        // La foto es temporal: si no se borra, ocupa varios MB por minuto.
-        final File archivo = File(foto.path);
-        if (await archivo.exists()) {
-          await archivo.delete();
-        }
-      } catch (_) {
-        // El sistema limpia la cache si no se puede borrar.
+      _photoFails = 0;
+
+      final List<Barcode> codigos =
+          await _barsFoto.processImage(InputImage.fromFilePath(ruta));
+      if (!_emitirBarras(codigos)) {
+        // Sin codigo de barras: se busca el numero impreso.
+        await _leerTexto(ruta);
       }
-      _emit(codes);
     } catch (error) {
+      _photoFails++;
       _error = _short(error);
+    } finally {
+      if (ruta.isNotEmpty) {
+        try {
+          // La foto es temporal: sin borrarla la cache crece cada minuto.
+          final File archivo = File(ruta);
+          if (await archivo.exists()) {
+            await archivo.delete();
+          }
+        } catch (_) {
+          // El sistema limpia la cache si no se puede borrar.
+        }
+      }
+      _busyShot = false;
       if (mounted) {
         setState(() {});
       }
-    } finally {
-      _busy = false;
+    }
+  }
+
+  Future<void> _leerTexto(String ruta) async {
+    try {
+      final RecognizedText texto =
+          await _ocr.processImage(InputImage.fromFilePath(ruta));
+      _ocrReads++;
+      _candidatoDeTexto(texto);
+    } catch (error) {
+      _error = _short(error);
+    }
+  }
+
+  /// Busca un numero de articulo en el texto leido y lo publica al repetirse.
+  void _candidatoDeTexto(RecognizedText texto) {
+    final Map<String, int> vistos = <String, int>{};
+    for (final TextBlock bloque in texto.blocks) {
+      for (final TextLine linea in bloque.lines) {
+        for (final Match m in _numero.allMatches(linea.text)) {
+          final String numero = m.group(1) ?? "";
+          if (numero.length < 6 || numero.startsWith("0")) {
+            continue; // anios, telefonos, codigos postales
+          }
+          vistos[numero] = (vistos[numero] ?? 0) + 1;
+        }
+      }
+    }
+    if (vistos.isEmpty) {
+      return;
+    }
+    final List<String> numeros = vistos.keys.toList()
+      ..sort((String a, String b) {
+        final int repetido = (vistos[b] ?? 0).compareTo(vistos[a] ?? 0);
+        return repetido != 0 ? repetido : b.length.compareTo(a.length);
+      });
+    final String elegido = numeros.first;
+    _lastText = elegido;
+    _textHits[elegido] = (_textHits[elegido] ?? 0) + 1;
+    _textHits.removeWhere(
+      (String clave, int veces) => clave != elegido && veces < 2,
+    );
+    if ((_textHits[elegido] ?? 0) >= 2) {
+      _textHits.remove(elegido);
+      _texts++;
+      _publicar(elegido, "texto");
     }
   }
 
   void _onFrame(CameraImage image) {
     _frames++;
     _lastFrame = DateTime.now();
-    if (_busy || _disposed) {
+    if (_busyFrame || _disposed) {
       return;
     }
     final DateTime now = DateTime.now();
-    if (now.difference(_lastAnalysis) < const Duration(milliseconds: 250)) {
+    if (now.difference(_lastAnalysis) < const Duration(milliseconds: 400)) {
       return;
     }
     if (image.format.group != ImageFormatGroup.yuv420 || image.planes.length < 3) {
@@ -253,13 +343,13 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
       return;
     }
     _lastAnalysis = now;
-    _busy = true;
+    _busyFrame = true;
 
     Uint8List bytes;
     try {
       bytes = _toNv21(image);
     } catch (error) {
-      _busy = false;
+      _busyFrame = false;
       _error = _short(error);
       return;
     }
@@ -274,35 +364,39 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
       ),
     );
 
-    _scanner
+    _bars
         .processImage(input)
-        .then(_emit)
+        .then(_emitirBarras)
         .catchError((Object error) {
           _error = _short(error);
+          return false;
         })
         .whenComplete(() {
-          _busy = false;
+          _busyFrame = false;
         });
   }
 
-  void _emit(List<Barcode> codes) {
+  bool _emitirBarras(List<Barcode> codes) {
     for (final Barcode code in codes) {
       final String? value = (code.rawValue ?? code.displayValue)?.trim();
       if (value == null || value.isEmpty) {
         continue;
       }
-      _detections++;
-      _lastCode = value;
-      _error = "";
-      widget.control.triggerEventWithoutSubscribers(
-        "detect",
-        jsonEncode(<String, String>{
-          "code": value,
-          "format": code.format.name,
-        }),
-      );
-      break;
+      _codes++;
+      _publicar(value, code.format.name);
+      return true;
     }
+    return false;
+  }
+
+  void _publicar(String valor, String formato) {
+    _lastCode = valor;
+    _error = "";
+    _detections++;
+    widget.control.triggerEventWithoutSubscribers(
+      "detect",
+      jsonEncode(<String, String>{"code": valor, "format": formato}),
+    );
     if (mounted) {
       setState(() {});
     }
@@ -392,10 +486,15 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
           "error": _error,
           "frames": _frames,
           "shots": _shots,
+          "codes": _codes,
+          "texts": _texts,
+          "ocr": _ocrReads,
+          "photo_fails": _photoFails,
           "detections": _detections,
           "streaming": _streaming,
           "torch": _torchOn,
           "last": _lastCode,
+          "last_text": _lastText,
           "opening": _opening,
         });
     }
@@ -498,8 +597,9 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Text(
-                'fotogramas=$_frames · fotos=$_shots · lecturas=$_detections'
-                '${_streaming ? '' : ' · modo foto'}'
+                'fotogramas=$_frames · fotos=$_shots'
+                ' · barras=$_codes · textos=$_texts'
+                '${_lastText.isEmpty ? '' : ' · leyó $_lastText'}'
                 '${_error.isEmpty ? '' : ' · $_error'}',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Color(0xFFEDEFF3), fontSize: 10),

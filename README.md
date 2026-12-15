@@ -24,9 +24,15 @@ Ese número puede llegar de tres formas:
 
 | Entrada | Ejemplo | Cómo funciona |
 |---|---|---|
-| Cámara | código de barras de la etiqueta | la app toma fotogramas de la cámara y ML Kit los decodifica **dentro del teléfono** (sin internet); el resultado se cruza con el catálogo |
+| Cámara (código de barras) | EAN de la etiqueta | el video se analiza con ML Kit **dentro del teléfono** (sin internet) y el resultado se cruza con el catálogo |
+| Cámara (número impreso) | `2432348` escrito en la etiqueta | cada 1,6 s se toma una foto y ML Kit Text Recognition busca números de 6 a 9 cifras; se acepta cuando aparece en dos fotos seguidas |
 | Voz | «dos cuatro tres dos tres cuatro ocho» | el reconocedor del teléfono pasa voz a texto y `voz.py` convierte las palabras en dígitos |
 | Teclado | `2432348` | se busca directo |
+
+El número del artículo (`VE-2432348`) va **impreso como texto**, no dentro de un
+código de barras propio: por eso la app lee las dos cosas. Un número leído del
+texto que no exista en el catálogo solo se avisa en la línea de estado, sin
+abrir el panel *Vincular*.
 
 EPA no publica los códigos de barras de fábrica en su catálogo, así que cuando
 llega un EAN que no está vinculado la app abre el panel **Vincular**: buscas el
@@ -56,22 +62,29 @@ Debajo del estado hay una línea pequeña que se refresca sola cada pocos
 segundos y resume lo que el teléfono está viendo de verdad:
 
 ```
-cam: enc=sí perm=sí error=ninguno · fotogramas=48 fotos=0 lecturas=3 · voz: listo
+cam: enc=sí perm=sí error=ninguno · fotogramas=48 fotos=9 · barras=1 textos=1 · voz: listo
 ```
 
-- `fotogramas` son las imágenes que la cámara entrega al analizador y `fotos`
-  las capturas hechas en *modo foto* (cuando el teléfono no entrega stream, la
-  app captura una imagen cada 1,2 s y la decodifica igual).
-- `lecturas` cuenta los códigos que ML Kit ha reconocido; si se queda en `0`
-  con `fotogramas` o `fotos` subiendo, el problema está en el código de la
-  etiqueta o en el encuadre, no en la app.
+- `fotogramas` son las imágenes de video que se analizan (solo código de
+  barras) y `fotos` las capturas hechas cada 1,6 s (código de barras **y**
+  número impreso, con toda la resolución y la rotación ya corregida).
+- `barras` cuenta los códigos de barras reconocidos y `textos` los números
+  impresos aceptados. Si los dos se quedan en `0` con `fotos` subiendo, el
+  problema está en el encuadre o en la etiqueta, no en la app.
 - Si llega un evento que no se puede interpretar, aparece además
   `crudo: …` con el texto tal cual llegó.
 - Si la voz falla, muestra el error real (`ValueError: …`,
-  `TimeoutError: …`) y el permiso de micrófono que reporta el teléfono.
+  `TimeoutError: …`), el permiso de micrófono que reporta el teléfono y si
+  hay modelo de español descargado para dictar **sin internet**.
 
 La misma información se ve sobre la propia imagen de la cámara
-(`fotogramas=… · fotos=… · lecturas=…`), así que no hace falta entrar en menús.
+(`fotogramas=… · fotos=… · barras=… · textos=…`), así que no hace falta entrar
+en menús.
+
+El micrófono funciona como botón de dos toques: el primero empieza a escuchar
+(y el icono se vuelve ⏹), el segundo deja de escuchar y aprovecha lo que ya se
+oyó. Mientras escucha, la línea de estado va mostrando lo que el teléfono
+entiende (`Oigo: 243`), así se ve al instante si el micrófono está captando.
 
 ## Estructura
 
@@ -82,7 +95,7 @@ epa-scanner/
   app/src/lookup.py            motor de resolución (interno + externo)
   app/src/paths.py             base del APK: CSV de assets -> SQLite local
   app/src/voz.py               palabras en español -> dígitos
-  app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (camera + google_mlkit)
+  app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (barras y texto)
   app/pyproject.toml           configuración de `flet build`
   app/src/assets/epa_ve.csv    catálogo empaquetado (2,4 MB)
   tests/                       pruebas sin red ni cámara
@@ -90,9 +103,10 @@ epa-scanner/
 ```
 
 La cámara y la voz son **nativas**: la extensión `epa_scan` usa
-`camera` + `google_mlkit_barcode_scanning` (ML Kit) y la voz usa `flet-stt`
-(`speech_to_text`, el reconocedor del sistema). Ni las imágenes ni el audio
-salen del teléfono.
+`camera` + `google_mlkit_barcode_scanning` + `google_mlkit_text_recognition`
+(ML Kit) y la voz usa `flet-stt` (`speech_to_text`, el reconocedor del
+sistema). Ni las imágenes ni el audio salen del teléfono, y los dos lectores
+de ML Kit vienen dentro del APK: funcionan sin internet.
 
 ## 1. Construir la base de códigos
 
