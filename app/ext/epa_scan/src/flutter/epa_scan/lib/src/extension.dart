@@ -31,8 +31,9 @@ class ScanView extends StatefulWidget {
 
 class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
   final MobileScannerController _camera = MobileScannerController(
-    detectionSpeed: DetectionSpeed.normal,
-    detectionTimeoutMs: 300,
+    // Sin limite de fotogramas: cada imagen se analiza, a costa de algo mas de
+    // bateria. Con `normal` el detector podia saltarse etiquetas pequeñas.
+    detectionSpeed: DetectionSpeed.unrestricted,
     torchEnabled: false,
     // Sin lista de formatos: ML Kit intenta todos (EAN, UPC, Code128, Code39,
     // Code93, ITF, Codabar, DataMatrix, PDF417, Aztec y QR). Restringirla hacia
@@ -140,11 +141,15 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
 
   void _onDetect(BarcodeCapture capture) {
     for (final code in capture.barcodes) {
-      final value = code.rawValue?.trim();
+      // displayValue rellena los huecos que rawValue deja en algunos formatos.
+      final String? value = (code.rawValue ?? code.displayValue)?.trim();
       if (value == null || value.isEmpty) {
         continue;
       }
-      widget.control.triggerEvent(
+      // Se envia sin exigir que Flet tenga el manejador marcado: el chequeo
+      // interno de triggerEvent descartaba la lectura en silencio si la
+      // propiedad on_detect no llegaba como `true`.
+      widget.control.triggerEventWithoutSubscribers(
         "detect",
         jsonEncode(<String, String>{
           "code": value,
@@ -159,24 +164,49 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return LayoutControl(
       control: widget.control,
-      child: MobileScanner(
-        controller: _camera,
-        fit: BoxFit.cover,
-        tapToFocus: true,
-        onDetect: _onDetect,
-        overlayBuilder: (BuildContext context, BoxConstraints inner) {
-          final Size box = inner.biggest;
-          if (!box.width.isFinite || !box.height.isFinite) {
-            return const SizedBox.shrink();
-          }
-          // Marco solo decorativo: ML Kit lee el cuadro completo, que es mas
-          // tolerante con codigos pequeños o torcidos.
-          final Rect frame = Rect.fromCenter(
-            center: Offset(box.width / 2, box.height / 2),
-            width: box.width * 0.86,
-            height: box.height * 0.34,
+      // El widget nativo necesita medidas finitas: si el padre entrega alto o
+      // ancho infinito, Flutter no dibuja nada (pantalla vacia). Aqui se
+      // resuelve con el tamaño de la pantalla como respaldo.
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints outer) {
+          final Size screen = MediaQuery.sizeOf(context);
+          final double width =
+              outer.maxWidth.isFinite && outer.maxWidth > 0
+                  ? outer.maxWidth
+                  : screen.width;
+          final double height =
+              outer.maxHeight.isFinite && outer.maxHeight > 0
+                  ? outer.maxHeight
+                  : width * 0.75;
+          return SizedBox(
+            width: width,
+            height: height,
+            child: _scanner(context),
           );
-          return IgnorePointer(
+        },
+      ),
+    );
+  }
+
+  Widget _scanner(BuildContext context) {
+    return MobileScanner(
+      controller: _camera,
+      fit: BoxFit.cover,
+      tapToFocus: true,
+      onDetect: _onDetect,
+      overlayBuilder: (BuildContext context, BoxConstraints inner) {
+        final Size box = inner.biggest;
+        if (!box.width.isFinite || !box.height.isFinite) {
+          return const SizedBox.shrink();
+        }
+        // Marco solo decorativo: ML Kit lee el cuadro completo, que es mas
+        // tolerante con codigos pequeños o torcidos.
+        final Rect frame = Rect.fromCenter(
+          center: Offset(box.width / 2, box.height / 2),
+          width: box.width * 0.86,
+          height: box.height * 0.34,
+        );
+        return IgnorePointer(
             child: Stack(
               children: <Widget>[
                 Positioned.fromRect(
@@ -282,7 +312,6 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
             ),
           );
         },
-      ),
     );
   }
 }

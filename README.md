@@ -50,6 +50,23 @@ El botón **▤** de la cabecera abre la pantalla *Datos del catálogo*:
 Ese diagnóstico es lo primero que hay que mirar si la cámara o el micrófono no
 responden en un teléfono concreto: dice exactamente qué pieza falló.
 
+## Latido en la pantalla principal
+
+Debajo del estado hay una línea pequeña que se refresca sola cada pocos
+segundos y resume lo que el teléfono está viendo de verdad:
+
+```
+cam: encendida=sí permiso=sí error=ninguno · lecturas=3 · voz: listo
+```
+
+- `lecturas` cuenta los códigos que el lector nativo ha entregado; si se queda
+  en `0` mientras `cam: encendida=sí`, el problema está en el detector y no en
+  la app.
+- Si llega un evento que no se puede interpretar, aparece además
+  `crudo: …` con el texto tal cual llegó.
+- Si la voz falla, muestra el error real (`ValueError: …`,
+  `TimeoutError: …`) y el permiso de micrófono que reporta el teléfono.
+
 ## Estructura
 
 ```

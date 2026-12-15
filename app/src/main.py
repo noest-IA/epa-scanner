@@ -129,6 +129,11 @@ class EpaScanner:
 
         self.stats = ft.Text(value="Cargando catálogo…", size=12, color=MUTED)
         self.status = ft.Text(value="Preparando la cámara…", size=13, color=MUTED)
+        # Latido visible: dice en todo momento si la camara responde. Sirve para
+        # saber desde el propio telefono que pieza falla.
+        self.probe = ft.Text(value="", size=10, color=MUTED, selectable=True)
+        self._detect_count = 0
+        self._last_raw = ""
 
         # --- vista previa: ocupa todo el alto disponible ------------------ #
         self.preview = ft.Container(
@@ -276,6 +281,7 @@ class EpaScanner:
                 header,
                 self.preview,
                 self.status,
+                self.probe,
                 ft.Row(
                     [self.field, self.mic, self.search_button],
                     spacing=6,
@@ -490,6 +496,48 @@ class EpaScanner:
         # abrir la app y una espera del sistema no deja la pantalla a medias.
         self.diag["voz"] = "sin probar (toca el micrófono)"
         self.page.update()
+        if self.scanner is not None:
+            self._run(self._probe_loop)
+
+    async def _probe_loop(self) -> None:
+        """Refresca el latido con el estado real de la camara y la voz."""
+        for vuelta in range(200):
+            # La primera revision llega enseguida: es la que dice si la camara
+            # arranco o si el permiso quedo pendiente.
+            await asyncio.sleep(1.5 if vuelta == 0 else 4)
+            try:
+                await self._refresh_probe()
+            except Exception:  # noqa: BLE001 - nunca debe tumbar la app
+                log.debug("Latido falló", exc_info=True)
+
+    async def _refresh_probe(self) -> None:
+        cam = "cam: módulo no disponible"
+        if self.scanner is not None:
+            try:
+                st = await asyncio.wait_for(self.scanner.status(), timeout=4)
+                if isinstance(st, str):
+                    st = json.loads(st)
+                st = st or {}
+                cam = (
+                    "cam: encendida={e} permiso={p} error={err}".format(
+                        e="sí" if st.get("running") else "no",
+                        p="sí" if st.get("permission") else "no",
+                        err=st.get("error") or "ninguno",
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - extension sin respuesta
+                cam = f"cam: sin respuesta ({type(exc).__name__})"
+
+        voz = "lista" if self.stt is not None else self.diag.get("voz", "sin probar")
+        texto = f"{cam} · lecturas={self._detect_count} · voz: {voz}"
+        # Si llegan eventos pero no se pueden interpretar, el texto crudo lo
+        # delata: es la diferencia entre «no llega nada» y «llega mal».
+        if self._last_raw and self._detect_count == 0:
+            texto += f" · crudo: {self._last_raw}"
+        if texto != self.probe.value:
+            self.probe.value = texto
+            if not self._datos_abiertos:
+                self.page.update()
 
     def _refresh_stats(self) -> None:
         if self.catalog is None:
@@ -506,10 +554,25 @@ class EpaScanner:
             self.mic.tooltip = "La voz no está disponible en esta versión"
             self.diag["voz"] = "flet-stt no está instalado"
             return
+
+        servicio = None
         try:
-            # FletStt() es un servicio: se registra solo en la pagina.
-            self.stt = flet_stt.FletStt()
-            ready = await asyncio.wait_for(self.stt.initialize(), timeout=20)
+            # FletStt() es un servicio: se registra solo en la pagina activa.
+            servicio = flet_stt.FletStt()
+            self.stt = servicio
+
+            # Si el servicio no quedo montado en la pagina, cualquier llamada
+            # nativa falla. Se comprueba antes para no confundirlo con un
+            # problema de permiso.
+            try:
+                _ = servicio.page
+            except AttributeError:
+                # Doble de prueba sin pagina: no hay nada que comprobar.
+                pass
+            except Exception as exc:  # noqa: BLE001 - servicio sin montar
+                raise RuntimeError(f"servicio sin montar: {exc}") from exc
+
+            ready = await asyncio.wait_for(servicio.initialize(), timeout=25)
             if not ready:
                 self.stt = None
                 self.mic.icon = ft.Icons.MIC_OFF
@@ -518,15 +581,29 @@ class EpaScanner:
                     "Instala «Google» y el idioma español en Ajustes → Voz."
                 )
                 self.diag["voz"] = "sin reconocedor en el teléfono"
-            else:
-                self.diag["voz"] = "listo"
-                self.mic.icon = ft.Icons.MIC
+                return
+
+            self.diag["voz"] = "listo"
+            self.mic.icon = ft.Icons.MIC
+            self.mic.tooltip = "Dictar el número del artículo"
         except Exception as exc:  # noqa: BLE001 - permiso denegado o sin motor
-            log.warning("Voz no disponible: %s", exc)
+            detalle = f"{type(exc).__name__}: {exc}"
+            log.warning("Voz no disponible: %s", detalle)
             self.stt = None
             self.mic.icon = ft.Icons.MIC_OFF
-            self.mic.tooltip = "Activa el permiso de micrófono para dictar"
-            self.diag["voz"] = f"error: {exc}"
+
+            # Se consulta el permiso real del teléfono: distingue «permiso
+            # denegado» de «sin motor de voz», que se arreglan de forma
+            # distinta. Si la consulta tampoco responde, se anota el fallo.
+            permiso = "?"
+            if servicio is not None:
+                try:
+                    permiso = "sí" if await servicio.has_permission() else "no"
+                except Exception as exc2:  # noqa: BLE001
+                    permiso = f"sin respuesta ({type(exc2).__name__})"
+
+            self.mic.tooltip = f"Voz no disponible · {detalle}"
+            self.diag["voz"] = f"{detalle} · permiso micrófono: {permiso}"
 
     # ------------------------------------------------------------------ #
     # utilidades
@@ -536,33 +613,45 @@ class EpaScanner:
         self.status.color = RED if error else MUTED
 
     def _run(self, coro_factory) -> None:
-        """Lanza una corrutina desde un manejador sincrono de Flet.
+        """Agenda una corrutina desde un manejador sincrono de Flet.
 
-        `page.run_task` exige una *funcion* de corrutina (no la corrutina ya
-        creada ni un lambda), asi que se le pasa un envoltorio propio: pasarle
-        un lambda lanzaba TypeError y el manejador no llegaba a ejecutarse.
+        Se usa el bucle que ya esta corriendo en vez de `page.run_task`: en
+        algunas versiones ese metodo exige una funcion de corrutina y rechaza
+        un envoltorio, y el fallo quedaba tragado por el `except` de abajo.
         """
         try:
-            self.page.run_task(self._await_task, coro_factory)
-        except Exception:  # noqa: BLE001 - en pruebas no hay event loop
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Sin bucle (pruebas sincronas): no hay nada que agendar.
+            log.debug("Sin bucle de eventos: tarea descartada")
+            return
+        try:
+            loop.create_task(coro_factory())
+        except Exception:  # noqa: BLE001 - nunca debe tumbar un manejador
             log.debug("No se pudo lanzar la tarea", exc_info=True)
-
-    async def _await_task(self, coro_factory) -> None:
-        await coro_factory()
 
     # ------------------------------------------------------------------ #
     # camara
     # ------------------------------------------------------------------ #
-    def _on_detect(self, e) -> None:
+    async def _on_detect(self, e) -> None:
+        """Lectura de la camara: se escribe en la casilla y se busca.
+
+        Es `async` a proposito: Flet espera los manejadores de corrutina, asi
+        que no hace falta crear tareas ni encadenar nada para que se ejecute.
+        """
+        raw = getattr(e, "data", None)
+        self._last_raw = str(raw)[:160]
         if self._dialog_open:
             return
-        code, fmt = parse_detection(getattr(e, "data", None))
+        code, fmt = parse_detection(raw)
         if not code:
-            log.info("Lectura sin valor: %r", getattr(e, "data", None))
+            log.info("Lectura sin valor: %r", raw)
+            self.diag["camara"] = f"lectura sin valor: {self._last_raw}"
             return
         log.info("Camara leyo %s (%s)", code, fmt)
+        self._detect_count += 1
         self.diag["camara"] = f"última lectura: {code} ({fmt or 'sin formato'})"
-        self._run(lambda: self._handle_code(code, "camara"))
+        await self._handle_code(code, "camara")
 
     def _camera(self, action: str) -> None:
         """Detiene o reanuda la camara (para no gastar bateria con un panel)."""
@@ -608,8 +697,12 @@ class EpaScanner:
         if self.stt is None:
             await self._init_voice()
         if self.stt is None:
-            reason = self.mic.tooltip or self.diag.get("voz")
-            self._set_status(reason or "La voz no está disponible. Usa el teclado.", error=True)
+            reason = self.diag.get("voz") or self.mic.tooltip
+            self._set_status(
+                f"Voz no disponible · {reason}" if reason else
+                "La voz no está disponible. Usa el teclado.",
+                error=True,
+            )
             self.page.update()
             return
 

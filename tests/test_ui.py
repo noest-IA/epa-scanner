@@ -94,9 +94,22 @@ class FakeScanner(ft.Column):
         }
 
 
+class SttRoto:
+    """Doble de flet_stt con el motor averiado: initialize() lanza error."""
+
+    @property
+    def page(self):
+        return object()
+
+    async def initialize(self) -> bool:
+        raise ValueError("motor ausente")
+
+    async def has_permission(self) -> bool:
+        return True
+
+
 class FakeStt:
     """Sustituye a flet_stt.FletStt: devuelve una frase fija."""
-
     def __init__(self, said: str = "", fail: str = "") -> None:
         self.said = said
         self.fail = fail
@@ -172,8 +185,21 @@ def main() -> int:
             # sin flet-stt, el primer toque explica por que no hay voz
             await app._listen()
             check("sin voz avisa al pulsar",
-                  "no está disponible" in app.status.value, app.status.value)
+                  "no está" in app.status.value, app.status.value)
             check("microfono marcado sin voz", app.mic.icon == ft.Icons.MIC_OFF)
+
+            # con flet-stt pero con el motor roto, el error real se muestra
+            app_module.HAS_VOICE = True
+            app_module.flet_stt = SimpleNamespace(FletStt=SttRoto)
+            app.stt = None
+            await app._listen()
+            check("voz muestra el error real", "motor ausente" in app.status.value,
+                  app.status.value)
+            check("voz informa el permiso del telefono",
+                  "permiso micrófono: sí" in app.diag["voz"], app.diag["voz"])
+            app_module.HAS_VOICE = False
+            app_module.flet_stt = None
+            app.stt = None
 
             # teclado: se escribe solo el numero, como en la ficha
             await app._handle_code("2432348", "teclado", force=True)
@@ -276,13 +302,18 @@ def main() -> int:
             event = SimpleNamespace(
                 data=json.dumps({"code": "2432348", "format": "ean13"})
             )
-            app2._on_detect(event)
+            await app2._on_detect(event)
             await asyncio.sleep(0.05)
             check("detectado por camara", app2.result_card.visible)
             check("el codigo leido se escribe en la casilla",
                   app2.field.value == "2432348", app2.field.value)
             check("camara detenida con panel abierto", app2.scanner.stopped == 1,
                   f"{app2.scanner.stopped}")
+            check("la lectura queda en el diagnostico",
+                  "2432348" in app2.diag.get("camara", ""),
+                  app2.diag.get("camara", ""))
+            check("se cuentan las lecturas", app2._detect_count == 1,
+                  f"{app2._detect_count}")
 
             app2._close_sheet()
             await asyncio.sleep(0.05)
@@ -291,7 +322,7 @@ def main() -> int:
 
             # mientras hay un panel abierto se ignoran lecturas nuevas
             await app2._handle_code("2432348", "teclado", force=True)
-            app2._on_detect(event)
+            await app2._on_detect(event)
             await asyncio.sleep(0.05)
             check("lecturas ignoradas con panel abierto", app2.scanner.stopped == 2,
                   f"{app2.scanner.stopped}")
