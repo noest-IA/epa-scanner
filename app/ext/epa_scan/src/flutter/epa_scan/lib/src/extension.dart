@@ -23,7 +23,7 @@ import 'package:camera/camera.dart';
 import 'package:flet/flet.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
-import 'package:google_mlkit_text_recognition/text_recognition.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
 class Extension extends FletExtension {
   @override
