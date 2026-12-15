@@ -1,14 +1,21 @@
 // Camara + lector de codigos de barras para el escaner de EPA.
 //
-// Usa ML Kit (paquete mobile_scanner) en vez de decodificar fotos en Python:
-// el telefono reconoce el codigo dentro del propio aparato, en tiempo real y
-// sin enviar imagenes a ninguna parte.
+// No se usa el analizador del paquete de la camara: aqui se toman los
+// fotogramas y se pasan a ML Kit (que viene dentro del APK y funciona sin
+// internet). Si el telefono no entrega fotogramas en stream, la app cambia
+// sola a "modo foto": captura una imagen cada poco y la decodifica igual.
+//
+// El widget dibuja ademas un contador visible (fotos/lecturas) para poder
+// diagnosticar desde la propia pantalla, sin conectar el telefono a nada.
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:camera/camera.dart';
 import 'package:flet/flet.dart';
 import 'package:flutter/material.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
 
 class Extension extends FletExtension {
   @override
@@ -30,125 +37,258 @@ class ScanView extends StatefulWidget {
 }
 
 class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
-  final MobileScannerController _camera = MobileScannerController(
-    // Sin limite de fotogramas: cada imagen se analiza, a costa de algo mas de
-    // bateria. Con `normal` el detector podia saltarse etiquetas pequeñas.
-    detectionSpeed: DetectionSpeed.unrestricted,
-    torchEnabled: false,
-    // Sin lista de formatos: ML Kit intenta todos (EAN, UPC, Code128, Code39,
-    // Code93, ITF, Codabar, DataMatrix, PDF417, Aztec y QR). Restringirla hacia
-    // que una etiqueta con un formato distinto no se leyera nunca.
+  final BarcodeScanner _scanner = BarcodeScanner(
+    formats: const <BarcodeFormat>[BarcodeFormat.all],
   );
 
-  // Si la app detuvo la camara a proposito (panel abierto), no se reanuda
-  // sola al volver del segundo plano.
-  bool _resumeOnForeground = true;
+  CameraController? _camera;
+  Timer? _photoTimer;
+  Timer? _watchdog;
 
-  // El estado de la linterna llega por un stream asincrono, asi que se guarda
-  // lo que el usuario pidio para que el boton responda al instante.
+  bool _opening = false;
+  bool _busy = false;
+  bool _disposed = false;
+  bool _streaming = false;
+  bool _permissionDenied = false;
+  bool _resumeOnForeground = true;
   bool _torchOn = false;
+
+  String _error = "";
+  String _lastCode = "";
+  int _frames = 0;
+  int _shots = 0;
+  int _detections = 0;
+  DateTime _lastFrame = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastAnalysis = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.control.addInvokeMethodListener(_invoke);
+    unawaited(_open());
   }
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     widget.control.removeInvokeMethodListener(_invoke);
-    _camera.dispose();
+    unawaited(_teardown());
+    unawaited(_scanner.close());
     super.dispose();
   }
 
-  // Con un controlador propio la app debe soltar la camara al pasar a segundo
-  // plano: si no, Android puede cortar el proceso o dejar el sensor encendido.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
-        if (_resumeOnForeground) {
-          _safeStart();
+        if (_resumeOnForeground && _camera == null) {
+          unawaited(_open());
         }
       case AppLifecycleState.inactive:
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
-        _safeStop();
+        unawaited(_teardown());
     }
   }
 
-  bool get _busy =>
-      _camera.value.isRunning || _camera.value.isStarting;
+  // -- ciclo de vida de la camara ---------------------------------------- //
+  Future<void> _teardown() async {
+    _photoTimer?.cancel();
+    _photoTimer = null;
+    _watchdog?.cancel();
+    _watchdog = null;
+    _streaming = false;
+    final CameraController? cam = _camera;
+    _camera = null;
+    if (cam != null) {
+      try {
+        await cam.dispose();
+      } catch (_) {
+        // Ya estaba cerrada.
+      }
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
-  Future<void> _safeStart() async {
-    if (_busy) {
+  Future<void> _open() async {
+    if (_opening || _disposed) {
       return;
     }
+    _opening = true;
     try {
-      await _camera.start();
-    } catch (_) {
-      // Sin permiso o sin camara: la interfaz lo muestra en errorBuilder.
-    }
-  }
+      final List<CameraDescription> cameras = await availableCameras();
+      if (cameras.isEmpty) {
+        _fail("el telefono no informa de ninguna camara");
+        return;
+      }
+      CameraDescription chosen = cameras.first;
+      for (final CameraDescription c in cameras) {
+        if (c.lensDirection == CameraLensDirection.back) {
+          chosen = c;
+          break;
+        }
+      }
+      final CameraController cam = CameraController(
+        chosen,
+        ResolutionPreset.medium,
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.yuv420,
+      );
+      await cam.initialize();
+      if (_disposed) {
+        await cam.dispose();
+        return;
+      }
+      _camera = cam;
+      _error = "";
+      _permissionDenied = false;
 
-  Future<void> _safeStop() async {
-    if (!_busy) {
-      return;
-    }
-    try {
-      await _camera.stop();
-    } catch (_) {
-      // Nada que hacer: la camara ya estaba detenida.
-    }
-  }
+      // Primero se intenta el flujo de fotogramas (sin sonido de obturador).
+      try {
+        await cam.startImageStream(_onFrame);
+        _streaming = true;
+      } catch (_) {
+        _streaming = false;
+      }
 
-  Future<dynamic> _invoke(String name, dynamic args) async {
-    try {
-      switch (name) {
-        case "torch":
-          await _camera.toggleTorch();
-          _torchOn = !_torchOn;
-          return _torchOn ? "on" : "off";
-        case "start":
-          _resumeOnForeground = true;
-          await _safeStart();
-          return "started";
-        case "stop":
-          _resumeOnForeground = false;
-          await _safeStop();
-          return "stopped";
-        case "status":
-          final MobileScannerState value = _camera.value;
-          return jsonEncode(<String, dynamic>{
-            "running": value.isRunning,
-            "starting": value.isStarting,
-            "permission": value.hasCameraPermission,
-            "torch": _torchOn,
-            "error": value.error == null
-                ? ""
-                : "${value.error!.errorCode.name}: "
-                    "${value.error!.errorDetails?.message ?? ''}",
-          });
+      _watchdog = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => _checkStream(),
+      );
+      if (!_streaming) {
+        _startPhotoMode();
+      }
+      if (mounted) {
+        setState(() {});
       }
     } catch (error) {
-      return "error: $error";
+      final String detalle = _short(error);
+      if (detalle.toLowerCase().contains("denied") ||
+          detalle.toLowerCase().contains("permission")) {
+        _permissionDenied = true;
+      }
+      _fail(detalle);
+    } finally {
+      _opening = false;
     }
-    return null;
   }
 
-  void _onDetect(BarcodeCapture capture) {
-    for (final code in capture.barcodes) {
-      // displayValue rellena los huecos que rawValue deja en algunos formatos.
+  /// Si el stream no trae fotogramas, se cambia a capturar fotos.
+  void _checkStream() {
+    if (_streaming &&
+        _camera != null &&
+        DateTime.now().difference(_lastFrame) > const Duration(seconds: 4)) {
+      _streaming = false;
+      final CameraController? cam = _camera;
+      if (cam != null) {
+        unawaited(cam.stopImageStream().catchError((Object _) {}));
+      }
+      _startPhotoMode();
+    }
+  }
+
+  void _startPhotoMode() {
+    _photoTimer?.cancel();
+    _photoTimer = Timer.periodic(
+      const Duration(milliseconds: 1200),
+      (_) => unawaited(_shoot()),
+    );
+    unawaited(_shoot());
+  }
+
+  // -- captura y decodificacion ------------------------------------------ //
+  Future<void> _shoot() async {
+    final CameraController? cam = _camera;
+    if (cam == null || !cam.value.isInitialized || _busy || _disposed) {
+      return;
+    }
+    _busy = true;
+    try {
+      final foto = await cam.takePicture();
+      _shots++;
+      final List<Barcode> codes = await _scanner.processImage(
+        InputImage.fromFilePath(foto.path),
+      );
+      try {
+        await foto.delete();
+      } catch (_) {
+        // El archivo temporal lo limpia el sistema.
+      }
+      _emit(codes);
+    } catch (error) {
+      _error = _short(error);
+      if (mounted) {
+        setState(() {});
+      }
+    } finally {
+      _busy = false;
+    }
+  }
+
+  void _onFrame(CameraImage image) {
+    _frames++;
+    _lastFrame = DateTime.now();
+    if (_busy || _disposed) {
+      return;
+    }
+    final DateTime now = DateTime.now();
+    if (now.difference(_lastAnalysis) < const Duration(milliseconds: 250)) {
+      return;
+    }
+    if (image.format.group != ImageFormatGroup.yuv420 || image.planes.length < 3) {
+      return;
+    }
+    final CameraController? cam = _camera;
+    if (cam == null) {
+      return;
+    }
+    _lastAnalysis = now;
+    _busy = true;
+
+    Uint8List bytes;
+    try {
+      bytes = _toNv21(image);
+    } catch (error) {
+      _busy = false;
+      _error = _short(error);
+      return;
+    }
+
+    final InputImage input = InputImage.fromBytes(
+      bytes: bytes,
+      metadata: InputImageMetadata(
+        size: Size(image.width.toDouble(), image.height.toDouble()),
+        rotation: _rotation(cam.description.sensorOrientation),
+        format: InputImageFormat.nv21,
+        bytesPerRow: image.planes[0].bytesPerRow,
+      ),
+    );
+
+    _scanner
+        .processImage(input)
+        .then(_emit)
+        .catchError((Object error) {
+          _error = _short(error);
+        })
+        .whenComplete(() {
+          _busy = false;
+        });
+  }
+
+  void _emit(List<Barcode> codes) {
+    for (final Barcode code in codes) {
       final String? value = (code.rawValue ?? code.displayValue)?.trim();
       if (value == null || value.isEmpty) {
         continue;
       }
-      // Se envia sin exigir que Flet tenga el manejador marcado: el chequeo
-      // interno de triggerEvent descartaba la lectura en silencio si la
-      // propiedad on_detect no llegaba como `true`.
+      _detections++;
+      _lastCode = value;
+      _error = "";
       widget.control.triggerEventWithoutSubscribers(
         "detect",
         jsonEncode(<String, String>{
@@ -158,160 +298,211 @@ class _ScanViewState extends State<ScanView> with WidgetsBindingObserver {
       );
       break;
     }
+    if (mounted) {
+      setState(() {});
+    }
   }
 
+  InputImageRotation _rotation(int grados) {
+    switch (grados) {
+      case 90:
+        return InputImageRotation.rotation90deg;
+      case 180:
+        return InputImageRotation.rotation180deg;
+      case 270:
+        return InputImageRotation.rotation270deg;
+      default:
+        return InputImageRotation.rotation0deg;
+    }
+  }
+
+  /// YUV420 (3 planos) -> NV21, que es lo que espera ML Kit en Android.
+  Uint8List _toNv21(CameraImage image) {
+    final int width = image.width;
+    final int height = image.height;
+    final int ySize = width * height;
+    final Uint8List out = Uint8List(ySize + (width * height) ~/ 2);
+
+    final y = image.planes[0];
+    int pos = 0;
+    if (y.bytesPerRow == width) {
+      out.setRange(0, ySize, y.bytes);
+      pos = ySize;
+    } else {
+      for (int row = 0; row < height; row++) {
+        final int start = row * y.bytesPerRow;
+        out.setRange(pos, pos + width, y.bytes, start);
+        pos += width;
+      }
+    }
+
+    final u = image.planes[1];
+    final v = image.planes[2];
+    final int uvRowStride = u.bytesPerRow;
+    final int uvPixelStride = u.bytesPerPixel ?? 1;
+    int uv = ySize;
+    for (int row = 0; row < height ~/ 2; row++) {
+      final int rowStart = row * uvRowStride;
+      for (int col = 0; col < width ~/ 2; col++) {
+        final int idx = rowStart + col * uvPixelStride;
+        if (idx >= v.bytes.length || idx >= u.bytes.length || uv + 1 >= out.length) {
+          return out;
+        }
+        out[uv++] = v.bytes[idx];
+        out[uv++] = u.bytes[idx];
+      }
+    }
+    return out;
+  }
+
+  // -- metodos que invoca Python ----------------------------------------- //
+  Future<dynamic> _invoke(String name, dynamic args) async {
+    switch (name) {
+      case "torch":
+        final CameraController? cam = _camera;
+        if (cam == null || !cam.value.isInitialized) {
+          return "unavailable";
+        }
+        _torchOn = !_torchOn;
+        try {
+          await cam.setFlashMode(_torchOn ? FlashMode.torch : FlashMode.off);
+        } catch (_) {
+          _torchOn = false;
+          return "unavailable";
+        }
+        return _torchOn ? "on" : "off";
+      case "stop":
+        _resumeOnForeground = false;
+        await _teardown();
+        return "stopped";
+      case "start":
+        _resumeOnForeground = true;
+        await _open();
+        return "started";
+      case "status":
+        final CameraController? cam = _camera;
+        return jsonEncode(<String, dynamic>{
+          "running": cam != null && cam.value.isInitialized,
+          "permission": !_permissionDenied,
+          "error": _error,
+          "frames": _frames,
+          "shots": _shots,
+          "detections": _detections,
+          "streaming": _streaming,
+          "torch": _torchOn,
+          "last": _lastCode,
+          "opening": _opening,
+        });
+    }
+    return null;
+  }
+
+  String _short(Object error) {
+    String texto = error.toString();
+    if (texto.startsWith("CameraException(")) {
+      texto = texto.substring("CameraException(".length);
+    }
+    if (texto.length > 120) {
+      texto = "${texto.substring(0, 120)}…";
+    }
+    return texto;
+  }
+
+  void _fail(String detalle) {
+    _error = detalle;
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  // -- interfaz ----------------------------------------------------------- //
   @override
   Widget build(BuildContext context) {
     return LayoutControl(
       control: widget.control,
-      // El widget nativo necesita medidas finitas: si el padre entrega alto o
-      // ancho infinito, Flutter no dibuja nada (pantalla vacia). Aqui se
-      // resuelve con el tamaño de la pantalla como respaldo.
       child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints outer) {
-          final Size screen = MediaQuery.sizeOf(context);
-          final double width =
-              outer.maxWidth.isFinite && outer.maxWidth > 0
-                  ? outer.maxWidth
-                  : screen.width;
-          final double height =
-              outer.maxHeight.isFinite && outer.maxHeight > 0
-                  ? outer.maxHeight
-                  : width * 0.75;
+        builder: (BuildContext context, BoxConstraints cons) {
+          final Size pantalla = MediaQuery.sizeOf(context);
+          final double ancho = cons.maxWidth.isFinite && cons.maxWidth > 0
+              ? cons.maxWidth
+              : pantalla.width;
+          final double alto = cons.maxHeight.isFinite && cons.maxHeight > 0
+              ? cons.maxHeight
+              : ancho * 0.75;
           return SizedBox(
-            width: width,
-            height: height,
-            child: _scanner(context),
+            width: ancho,
+            height: alto,
+            child: _cuerpo(context),
           );
         },
       ),
     );
   }
 
-  Widget _scanner(BuildContext context) {
-    return MobileScanner(
-      controller: _camera,
-      fit: BoxFit.cover,
-      tapToFocus: true,
-      onDetect: _onDetect,
-      overlayBuilder: (BuildContext context, BoxConstraints inner) {
-        final Size box = inner.biggest;
-        if (!box.width.isFinite || !box.height.isFinite) {
-          return const SizedBox.shrink();
-        }
-        // Marco solo decorativo: ML Kit lee el cuadro completo, que es mas
-        // tolerante con codigos pequeños o torcidos.
-        final Rect frame = Rect.fromCenter(
-          center: Offset(box.width / 2, box.height / 2),
-          width: box.width * 0.86,
-          height: box.height * 0.34,
-        );
-        return IgnorePointer(
-            child: Stack(
+  Widget _cuerpo(BuildContext context) {
+    final CameraController? cam = _camera;
+    if (cam == null || !cam.value.isInitialized) {
+      return ColoredBox(
+        color: const Color(0xFF101114),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Positioned.fromRect(
-                  rect: frame,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: const Color(0xE6FFFFFF),
-                        width: 2,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
+                const Icon(
+                  Icons.videocam_outlined,
+                  color: Color(0xFF9AA0AC),
+                  size: 44,
                 ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 14,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0x99000000),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Text(
-                        'Apunta al codigo de barras',
-                        style: TextStyle(
-                          color: Color(0xFFEDEFF3),
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
+                const SizedBox(height: 10),
+                Text(
+                  _error.isEmpty
+                      ? (cam == null
+                          ? 'Abriendo la cámara…'
+                          : 'Preparando la cámara…')
+                      : 'No se pudo abrir la cámara:\n$_error',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: _error.isEmpty
+                        ? const Color(0xFF9AA0AC)
+                        : const Color(0xFFFF8A8A),
+                    fontSize: 13,
                   ),
                 ),
               ],
             ),
-          );
-        },
-        placeholderBuilder: (BuildContext context) => const ColoredBox(
-          color: Color(0xFF101114),
-          child: Center(
-            child: SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Color(0xFFFF7A1A),
+          ),
+        ),
+      );
+    }
+
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          Center(child: CameraPreview(cam)),
+          Positioned(
+            left: 8,
+            right: 8,
+            bottom: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xB3000000),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Text(
+                'fotogramas=$_frames · fotos=$_shots · lecturas=$_detections'
+                '${_streaming ? '' : ' · modo foto'}'
+                '${_error.isEmpty ? '' : ' · $_error'}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFFEDEFF3), fontSize: 10),
               ),
             ),
           ),
-        ),
-        errorBuilder: (BuildContext context, MobileScannerException error) {
-          final String detail = error.errorDetails?.message ??
-              error.errorCode.name.replaceAll('_', ' ');
-          return ColoredBox(
-            color: const Color(0xFF101114),
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    const Icon(
-                      Icons.videocam_off_outlined,
-                      color: Color(0xFF9AA0AC),
-                      size: 46,
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'No se pudo abrir la camara',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Color(0xFFEDEFF3),
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      detail,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Color(0xFF9AA0AC),
-                        fontSize: 12,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Revisa el permiso de camara en Ajustes.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Color(0xFF9AA0AC),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
+        ],
+      ),
     );
   }
 }

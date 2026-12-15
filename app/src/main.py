@@ -468,6 +468,14 @@ class EpaScanner:
                     f"permiso={'sí' if st.get('permission') else 'no'} · "
                     f"error={st.get('error') or 'ninguno'}"
                 )
+                if st.get("frames") is not None:
+                    lineas.append(
+                        "Lector: "
+                        f"fotogramas={st.get('frames', 0)} · "
+                        f"fotos={st.get('shots', 0)} · "
+                        f"lecturas={st.get('detections', 0)} · "
+                        f"stream={'sí' if st.get('streaming') else 'no'}"
+                    )
             except Exception as exc:  # noqa: BLE001 - metodo nativo ausente
                 lineas.append(f"Cámara: sin respuesta ({exc})")
 
@@ -512,24 +520,29 @@ class EpaScanner:
 
     async def _refresh_probe(self) -> None:
         cam = "cam: módulo no disponible"
+        st: dict = {}
         if self.scanner is not None:
             try:
-                st = await asyncio.wait_for(self.scanner.status(), timeout=4)
-                if isinstance(st, str):
-                    st = json.loads(st)
-                st = st or {}
-                cam = (
-                    "cam: encendida={e} permiso={p} error={err}".format(
-                        e="sí" if st.get("running") else "no",
-                        p="sí" if st.get("permission") else "no",
-                        err=st.get("error") or "ninguno",
-                    )
+                crudo = await asyncio.wait_for(self.scanner.status(), timeout=6)
+                if isinstance(crudo, str):
+                    crudo = json.loads(crudo)
+                st = crudo or {}
+                cam = "cam: enc={e} perm={p} error={err}".format(
+                    e="sí" if st.get("running") else "no",
+                    p="sí" if st.get("permission") else "no",
+                    err=st.get("error") or "ninguno",
                 )
             except Exception as exc:  # noqa: BLE001 - extension sin respuesta
                 cam = f"cam: sin respuesta ({type(exc).__name__})"
 
         voz = "lista" if self.stt is not None else self.diag.get("voz", "sin probar")
-        texto = f"{cam} · lecturas={self._detect_count} · voz: {voz}"
+        fotos = st.get("shots", 0)
+        fotogramas = st.get("frames", 0)
+        lecturas = max(self._detect_count, int(st.get("detections", 0) or 0))
+        texto = (
+            f"{cam} · fotogramas={fotogramas} fotos={fotos} lecturas={lecturas}"
+            f" · voz: {voz}"
+        )
         # Si llegan eventos pero no se pueden interpretar, el texto crudo lo
         # delata: es la diferencia entre «no llega nada» y «llega mal».
         if self._last_raw and self._detect_count == 0:
@@ -711,28 +724,35 @@ class EpaScanner:
         self.page.update()
         heard = ""
         error = ""
-        try:
-            heard = await self.stt.recognize_once(
-                timeout=15,
-                locale_id="es_VE",
-                listen_mode="confirmation",
-                fallback_to_online=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - timeout, sin voz, sin permiso
-            error = str(exc)
-            log.info("Dictado es-VE falló: %s", error)
-            # Algunos telefonos no tienen el paquete es-VE: se reintenta con el
-            # idioma del sistema antes de rendirse.
+        # Varios intentos, del mas estricto al mas permisivo: primero en el
+        # propio telefono (sin internet), luego con el paquete es-VE y por
+        # ultimo con el idioma del sistema. Muchos fallos son solo el modelo
+        # es-VE ausente, y asi se resuelven solos.
+        intentos = (
+            {"locale_id": "es_VE", "on_device": True, "fallback_to_online": True},
+            {"locale_id": "es_VE", "fallback_to_online": True},
+            {"fallback_to_online": True},
+        )
+        for numero, opciones in enumerate(intentos, start=1):
             try:
                 heard = await self.stt.recognize_once(
-                    timeout=15, listen_mode="confirmation", fallback_to_online=True
+                    timeout=12,
+                    listen_mode="confirmation",
+                    pause_for_seconds=4,
+                    **opciones,
                 )
-                error = ""
-            except Exception as exc2:  # noqa: BLE001
-                error = str(exc2)
-                log.info("Dictado con idioma del sistema falló: %s", error)
-        finally:
-            self.mic.icon = ft.Icons.MIC
+                if heard:
+                    error = ""
+                    break
+            except Exception as exc:  # noqa: BLE001 - timeout, sin voz, sin permiso
+                error = str(exc)
+                log.info("Dictado intento %s falló: %s", numero, error)
+                if "busy" in error.lower():
+                    await asyncio.sleep(0.8)
+                if numero == 1:
+                    self._set_status("Sigo escuchando… repite el número")
+                    self.page.update()
+        self.mic.icon = ft.Icons.MIC
 
         self.diag["voz"] = f"oído: {heard!r}" + (f" · error: {error}" if error else "")
 

@@ -24,7 +24,7 @@ Ese número puede llegar de tres formas:
 
 | Entrada | Ejemplo | Cómo funciona |
 |---|---|---|
-| Cámara | código de barras de la etiqueta | ML Kit reconoce el código **dentro del teléfono** (sin internet) y la app lo cruza con el catálogo |
+| Cámara | código de barras de la etiqueta | la app toma fotogramas de la cámara y ML Kit los decodifica **dentro del teléfono** (sin internet); el resultado se cruza con el catálogo |
 | Voz | «dos cuatro tres dos tres cuatro ocho» | el reconocedor del teléfono pasa voz a texto y `voz.py` convierte las palabras en dígitos |
 | Teclado | `2432348` | se busca directo |
 
@@ -56,16 +56,22 @@ Debajo del estado hay una línea pequeña que se refresca sola cada pocos
 segundos y resume lo que el teléfono está viendo de verdad:
 
 ```
-cam: encendida=sí permiso=sí error=ninguno · lecturas=3 · voz: listo
+cam: enc=sí perm=sí error=ninguno · fotogramas=48 fotos=0 lecturas=3 · voz: listo
 ```
 
-- `lecturas` cuenta los códigos que el lector nativo ha entregado; si se queda
-  en `0` mientras `cam: encendida=sí`, el problema está en el detector y no en
-  la app.
+- `fotogramas` son las imágenes que la cámara entrega al analizador y `fotos`
+  las capturas hechas en *modo foto* (cuando el teléfono no entrega stream, la
+  app captura una imagen cada 1,2 s y la decodifica igual).
+- `lecturas` cuenta los códigos que ML Kit ha reconocido; si se queda en `0`
+  con `fotogramas` o `fotos` subiendo, el problema está en el código de la
+  etiqueta o en el encuadre, no en la app.
 - Si llega un evento que no se puede interpretar, aparece además
   `crudo: …` con el texto tal cual llegó.
 - Si la voz falla, muestra el error real (`ValueError: …`,
   `TimeoutError: …`) y el permiso de micrófono que reporta el teléfono.
+
+La misma información se ve sobre la propia imagen de la cámara
+(`fotogramas=… · fotos=… · lecturas=…`), así que no hace falta entrar en menús.
 
 ## Estructura
 
@@ -76,7 +82,7 @@ epa-scanner/
   app/src/lookup.py            motor de resolución (interno + externo)
   app/src/paths.py             base del APK: CSV de assets -> SQLite local
   app/src/voz.py               palabras en español -> dígitos
-  app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (mobile_scanner)
+  app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (camera + google_mlkit)
   app/pyproject.toml           configuración de `flet build`
   app/src/assets/epa_ve.csv    catálogo empaquetado (2,4 MB)
   tests/                       pruebas sin red ni cámara
@@ -84,7 +90,7 @@ epa-scanner/
 ```
 
 La cámara y la voz son **nativas**: la extensión `epa_scan` usa
-`mobile_scanner` (CameraX + ML Kit) y la voz usa `flet-stt`
+`camera` + `google_mlkit_barcode_scanning` (ML Kit) y la voz usa `flet-stt`
 (`speech_to_text`, el reconocedor del sistema). Ni las imágenes ni el audio
 salen del teléfono.
 
@@ -177,7 +183,8 @@ ejercita cámara (con un doble de prueba), dictado, panel de resultado, panel
 - **Flet 1.1.4** (probado con Flutter 3.47.9). `page.launch_url` ya no existe: se
   usa el servicio `ft.UrlLauncher()`. Los permisos se declaran al compilar, no
   desde Python.
-- **mobile_scanner 7.5.1** (ML Kit 17.3): Android 6.0+ (API 23).
+- **camera 0.11.4** + **google_mlkit_barcode_scanning 0.15.0** (ML Kit):
+  Android 6.0+ (API 23).
 - **flet-stt 0.3.0**: usa el servicio de voz del sistema. En Android sin datos
   funciona si el idioma español está descargado (Ajustes → Voz → Reconocimiento
   sin conexión).
