@@ -24,6 +24,17 @@ permissions = ["camera", "microphone"]
 [tool.flet.dev_packages]
 epa-scan = "ext/epa_scan"
 
+[tool.flet.android]
+# El plugin del lector de texto referencia por codigo los modelos de chino,
+# japones, coreano y devanagari, pero solo instala el latino (son compileOnly).
+# Sin estas reglas, R8 aborta el build release por esas clases ausentes.
+proguard_rules = [
+    "-dontwarn com.google.mlkit.vision.text.chinese.**",
+    "-dontwarn com.google.mlkit.vision.text.devanagari.**",
+    "-dontwarn com.google.mlkit.vision.text.japanese.**",
+    "-dontwarn com.google.mlkit.vision.text.korean.**",
+]
+
 [tool.flet.android.permission]
 "android.permission.CAMERA" = true
 "android.permission.RECORD_AUDIO" = true
