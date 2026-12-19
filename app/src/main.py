@@ -13,6 +13,9 @@ Tres formas de encontrar un articulo del catalogo de EPA:
 De la ficha de EPA ("VE-2432348") lo que importa es el numero: "2432348"
 tambien encuentra el articulo.
 
+Y si no se sabe el numero, se busca por nombre o marca ("taladro") y se elige
+de la lista.
+
 Si el codigo es de fabricante y EPA no lo publica, la app ofrece buscar el
 articulo y guardar el vinculo, que queda aprendido para siempre.
 
@@ -27,6 +30,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -162,13 +166,13 @@ class EpaScanner:
 
         # --- entrada manual / por voz ------------------------------------ #
         self.field = ft.TextField(
-            hint_text="Número del artículo, ej. 2432348",
+            hint_text="Número o nombre del artículo (ej. 2432348, taladro)",
             expand=True,
             dense=True,
             border_radius=16,
             filled=True,
             bgcolor=CARD,
-            keyboard_type=ft.KeyboardType.NUMBER,
+            keyboard_type=ft.KeyboardType.TEXT,
             on_submit=self._on_manual_submit,
         )
         self.mic = ft.IconButton(
@@ -215,6 +219,22 @@ class EpaScanner:
             on_change=self._on_search,
         )
         self.candidates = ft.Column(spacing=4)
+
+        # --- panel "buscar productos" (por nombre o marca) ---------------- #
+        self.product_panel = ft.Container(visible=False)
+        self.product_title = ft.Text(
+            "Buscar productos", size=16, weight=ft.FontWeight.BOLD
+        )
+        self.product_search = ft.TextField(
+            label="Nombre, marca o número (ej. taladro)",
+            prefix_icon=ft.Icons.SEARCH,
+            dense=True,
+            border_radius=14,
+            autofocus=True,
+            on_change=self._on_product_search,
+        )
+        self.product_count = ft.Text("", size=12, color=MUTED)
+        self.product_list = ft.Column(spacing=4)
 
         # UrlLauncher() se registra solo en la pagina al construirse.
         self.launcher = ft.UrlLauncher()
@@ -272,6 +292,11 @@ class EpaScanner:
                     ],
                     spacing=0,
                     expand=True,
+                ),
+                ft.IconButton(
+                    ft.Icons.MANAGE_SEARCH,
+                    tooltip="Buscar productos por nombre",
+                    on_click=self._open_products_click,
                 ),
                 ft.IconButton(
                     ft.Icons.TABLE_ROWS,
@@ -1072,6 +1097,7 @@ class EpaScanner:
         )
         self.result_card.visible = True
         self.link_panel.visible = False
+        self.product_panel.visible = False
 
         if source == "voz":
             self._set_status(f"Dictado: {m.sku}")
@@ -1079,6 +1105,8 @@ class EpaScanner:
             self._set_status(f"Leído: {m.sku}")
         elif source == "vinculo":
             self._set_status(f"Vinculado: {m.scanned_code} → {m.sku}")
+        elif source == "busqueda":
+            self._set_status(f"Elegido: {m.sku}")
         else:
             self._set_status(f"Encontrado: {m.sku}")
         self._open_sheet(self.result_card)
@@ -1236,11 +1264,150 @@ class EpaScanner:
     # teclado
     # ------------------------------------------------------------------ #
     async def _on_manual_submit(self, _e=None) -> None:
-        code = (self.field.value or "").strip()
-        if not code:
+        """El campo hace dos cosas: número de artículo o búsqueda por nombre."""
+        texto = (self.field.value or "").strip()
+        if not texto:
+            return
+        if self._is_code(texto):
+            self.field.value = ""
+            await self._handle_code(texto, "teclado", force=True)
             return
         self.field.value = ""
-        await self._handle_code(code, "teclado", force=True)
+        self._open_products(texto)
+
+    @staticmethod
+    def _is_code(texto: str) -> bool:
+        """¿Es un número de artículo (o un EAN) y no un nombre?"""
+        return bool(
+            re.fullmatch(r"(?i)\s*(ve)?[-\s]?\d{4,14}\s*", texto or "")
+        )
+
+    # ------------------------------------------------------------------ #
+    # buscar productos por nombre
+    # ------------------------------------------------------------------ #
+    def _open_products_click(self, _e=None) -> None:
+        """Botón de la cabecera: abre el buscador con lo que haya escrito."""
+        self._open_products(self.field.value or "")
+
+    def _open_products(self, query: str = "") -> None:
+        """Abre el buscador de productos, opcionalmente con una consulta."""
+        if self.catalog is None:
+            self._set_status("El catálogo no está disponible", error=True)
+            self.page.update()
+            return
+        self.product_search.value = query
+        self.product_panel.content = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.MANAGE_SEARCH, size=18, color=ACCENT),
+                        self.product_title,
+                    ],
+                    spacing=8,
+                ),
+                self.product_search,
+                self.product_count,
+                self.product_list,
+                ft.TextButton("Cerrar", on_click=self._close_sheet),
+            ],
+            spacing=10,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+        self.product_panel.visible = True
+        self.result_card.visible = False
+        self.link_panel.visible = False
+        self._fill_products(query)
+        self._open_sheet(self.product_panel)
+
+    def _fill_products(self, query: str) -> None:
+        """Rellena la lista de resultados para `query`."""
+        self.product_list.controls.clear()
+        query = (query or "").strip()
+        if self.catalog is None:
+            return
+        if len(query) < 2:
+            self.product_count.value = (
+                "Escribe al menos 2 letras: nombre, marca o número."
+            )
+            encontrados: list[Match] = []
+        else:
+            try:
+                encontrados = self.catalog.search(query, limit=30)
+            except Exception:  # noqa: BLE001 - nunca debe tumbar la busqueda
+                log.exception("Fallo buscando %r", query)
+                encontrados = []
+            if encontrados:
+                self.product_count.value = (
+                    f"{len(encontrados)} artículo(s) para «{query}»"
+                    + (" (los primeros 30)" if len(encontrados) >= 30 else "")
+                )
+                self.product_list.controls.extend(
+                    self._product_row(m) for m in encontrados
+                )
+            else:
+                self.product_count.value = f"Sin resultados para «{query}»"
+                self.product_list.controls.append(
+                    ft.Text(
+                        "Prueba con otra palabra: «taladro», «pintura», "
+                        "«llave», o el número del artículo.",
+                        size=12,
+                        color=MUTED,
+                    )
+                )
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001 - pagina cerrándose
+            log.debug("Sin página para la búsqueda", exc_info=True)
+
+    def _on_product_search(self, e) -> None:
+        self._fill_products(e.control.value or "")
+
+    def _product_row(self, m: Match) -> ft.Control:
+        """Fila de resultado: nombre, marca y precio; toca para abrir la ficha."""
+        disponible = "Disponible" if m.available else "Agotado"
+        return ft.Container(
+            border_radius=12,
+            padding=ft.Padding(10, 8, 10, 8),
+            bgcolor=BG,
+            ink=True,
+            on_click=lambda _e, match=m: self._pick_product(match),
+            content=ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Text(m.title[:60], size=12, max_lines=2),
+                            ft.Text(
+                                " · ".join(
+                                    parte
+                                    for parte in (m.sku, m.vendor, disponible)
+                                    if parte
+                                ),
+                                size=10,
+                                color=MUTED,
+                                max_lines=1,
+                            ),
+                        ],
+                        spacing=1,
+                        expand=True,
+                        tight=True,
+                    ),
+                    ft.Text(
+                        m.price_str,
+                        size=12,
+                        weight=ft.FontWeight.BOLD,
+                        color=GREEN if m.available else RED,
+                    ),
+                ],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+    def _pick_product(self, m: Match) -> None:
+        """Elegido de la lista: se abre su ficha como si se hubiera leído."""
+        self._add_history(m, m.sku)
+        self._show_match(m, "busqueda")
+        self.page.update()
 
 
 async def main(page: ft.Page) -> None:

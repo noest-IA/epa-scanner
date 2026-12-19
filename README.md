@@ -28,6 +28,9 @@ Ese número puede llegar de tres formas:
 | Cámara (número impreso) | `2432348` escrito en la etiqueta | cada 1,6 s se toma una foto y ML Kit Text Recognition busca números de 6 a 9 cifras; se acepta cuando aparece en dos fotos seguidas |
 | Voz | «dos cuatro tres dos tres cuatro ocho» | el reconocedor del teléfono pasa voz a texto y `voz.py` convierte las palabras en dígitos |
 | Teclado | `2432348` | se busca directo |
+| Buscar por nombre | «taladro», «pintura» | en la misma casilla: si no es un número, sale la lista de artículos (nombre, marca, precio) y se toca el que sea |
+
+La misma casilla sirve para todo: si lo escrito es un número (o `VE-2432348`) va directo a la ficha; si son letras, abre la **búsqueda de productos** con los resultados en vivo. El botón 🔍 de la cabecera abre ese buscador con lo que haya escrito.
 
 El número del artículo (`VE-2432348`) va **impreso como texto**, no dentro de un
 código de barras propio: por eso la app lee las dos cosas. Un número leído del

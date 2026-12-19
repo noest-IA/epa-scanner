@@ -302,6 +302,63 @@ def main() -> int:
                   "VE-2432348" in app.result_meta.value, app.result_meta.value)
             app._close_sheet()
 
+            # --- buscar productos por nombre ----------------------------- #
+            check("un numero se reconoce como codigo", app._is_code("2432348"))
+            check("VE- con guion tambien es codigo", app._is_code("VE-2432348"))
+            check("un nombre no es codigo", not app._is_code("taladro"))
+            check("nombre con cifras no es codigo", not app._is_code("taladro 1/2"))
+
+            app.field.value = "taladro"
+            await app._on_manual_submit()
+            check("busqueda por nombre abre el panel", app.product_panel.visible)
+            check("busqueda por nombre lista resultados",
+                  len(app.product_list.controls) >= 1,
+                  f"{len(app.product_list.controls)} filas")
+            check("busqueda por nombre cuenta los resultados",
+                  "artículo(s) para «taladro»" in app.product_count.value,
+                  app.product_count.value)
+
+            # tocar una fila abre su ficha
+            elegido = app.catalog.search("taladro", limit=1)[0]
+            app._pick_product(elegido)
+            check("elegido de la lista abre la ficha", app.result_card.visible)
+            check("elegido de la lista avisa", "Elegido:" in app.status.value,
+                  app.status.value)
+            check("elegido de la lista cierra el buscador",
+                  not app.product_panel.visible)
+            app._close_sheet()
+
+            # el boton de la cabecera abre el buscador vacio
+            app.field.value = ""
+            app._open_products_click()
+            check("boton de cabecera abre el buscador", app.product_panel.visible)
+            check("buscador pide al menos 2 letras",
+                  "2 letras" in app.product_count.value, app.product_count.value)
+
+            # filtro en vivo: escribe y la lista se rehace
+            app._on_product_search(
+                SimpleNamespace(control=SimpleNamespace(value="taladro"))
+            )
+            check("filtro en vivo busca",
+                  "artículo(s) para «taladro»" in app.product_count.value,
+                  app.product_count.value)
+            check("filtro en vivo deja el taladro",
+                  len(app.product_list.controls) >= 1,
+                  f"{len(app.product_list.controls)} filas")
+
+            # sin resultados
+            app._on_product_search(SimpleNamespace(control=SimpleNamespace(value="zzzz")))
+            check("sin resultados avisa", "Sin resultados" in app.product_count.value,
+                  app.product_count.value)
+            app._close_sheet()
+
+            # el numero escrito sigue yendo directo a la ficha
+            app.field.value = "2432348"
+            await app._on_manual_submit()
+            check("el numero sigue resolviendo directo",
+                  "VE-2432348" in app.result_meta.value, app.result_meta.value)
+            app._close_sheet()
+
             # --- vista "Ver datos" ------------------------------------- #
             app._open_data()
             await asyncio.sleep(0.05)
