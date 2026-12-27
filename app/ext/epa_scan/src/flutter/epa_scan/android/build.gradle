@@ -1,0 +1,18 @@
+group 've.epascanner.epa_scan'
+version '1.0'
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace 've.epascanner.epa_scan'
+    compileSdkVersion 34
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        minSdkVersion 23
+    }
+}

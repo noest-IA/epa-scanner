@@ -48,6 +48,14 @@ except Exception:  # pragma: no cover - escritorio sin la extension
     ScanView = None  # type: ignore[assignment]
     HAS_SCANNER = False
 
+try:  # diagnostico del reloj Bluetooth (misma extension, solo en el APK)
+    from epa_scan import RelojView
+
+    HAS_RELOJ = True
+except Exception:  # pragma: no cover - escritorio sin la extension
+    RelojView = None  # type: ignore[assignment]
+    HAS_RELOJ = False
+
 try:  # reconocimiento de voz del sistema (flet-stt)
     import flet_stt
 
@@ -236,6 +244,51 @@ class EpaScanner:
         self.product_count = ft.Text("", size=12, color=MUTED)
         self.product_list = ft.Column(spacing=4)
 
+        # --- panel "reloj": diagnostico Bluetooth (ver con que habla) ----- #
+        # La vista nace al abrir el panel (cada apertura usa una nueva) porque
+        # Flet no deja reutilizar un control que ya estuvo montado en otro sitio.
+        self.reloj_view: ft.Control | None = None
+        self.reloj_panel = ft.Container(visible=False)
+        self.reloj_estado = ft.Text(
+            "Pulsa «Buscar por Bluetooth» con el reloj encendido y cerca.",
+            size=12,
+            color=MUTED,
+            selectable=True,
+        )
+        self.reloj_lista = ft.Column(spacing=4)
+        self.reloj_detalle = ft.Text("", size=10, color=MUTED, selectable=True)
+        self.reloj_escucha = ft.Text("", size=10, color=MUTED, selectable=True)
+        self.reloj_teclas = ft.Text("", size=10, color=MUTED, selectable=True)
+        self.reloj_btn_buscar = ft.FilledButton(
+            "Buscar por Bluetooth",
+            icon=ft.Icons.BLUETOOTH_SEARCHING,
+            on_click=self._reloj_buscar,
+            expand=True,
+        )
+        self.reloj_btn_escuchar = ft.OutlinedButton(
+            "Escuchar 15 s",
+            icon=ft.Icons.HEARING,
+            on_click=self._reloj_escuchar,
+            disabled=True,
+            expand=True,
+        )
+        self.reloj_btn_teclas = ft.OutlinedButton(
+            "Probar botones",
+            icon=ft.Icons.WATCH,
+            on_click=self._reloj_teclas_click,
+            expand=True,
+        )
+        self._reloj_id = ""
+        self._reloj_ocupado = False
+        self._reloj_teclas_on = False
+        self._reloj_teclas_log: list[str] = []
+        self.reloj_button = ft.IconButton(
+            ft.Icons.WATCH,
+            tooltip="Reloj Bluetooth (diagnóstico)",
+            on_click=self._open_reloj,
+            visible=self._reloj_disponible(),
+        )
+
         # UrlLauncher() se registra solo en la pagina al construirse.
         self.launcher = ft.UrlLauncher()
 
@@ -247,6 +300,21 @@ class EpaScanner:
         if not HAS_SCANNER or ScanView is None:
             return None
         return ScanView(on_detect=self._on_detect, expand=True)
+
+    @staticmethod
+    def _reloj_disponible() -> bool:
+        """¿La extension trae el diagnostico Bluetooth (solo APK)?"""
+        return bool(HAS_RELOJ and RelojView is not None)
+
+    def _make_reloj(self):
+        """Crea el puente Bluetooth si la extension esta disponible."""
+        if not self._reloj_disponible():
+            return None
+        try:
+            return RelojView(on_tecla=self._on_reloj_tecla)
+        except Exception:  # noqa: BLE001 - nunca debe tumbar la pantalla
+            log.exception("No se pudo crear el diagnóstico del reloj")
+            return None
 
     def _preview_placeholder(self) -> ft.Control:
         return ft.Container(
@@ -303,6 +371,7 @@ class EpaScanner:
                     tooltip="Ver los datos del catálogo",
                     on_click=self._open_data,
                 ),
+                self.reloj_button,
                 self.torch_button,
             ],
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1013,6 +1082,7 @@ class EpaScanner:
 
     def _on_sheet_dismiss(self, _e=None) -> None:
         self._dialog_open = False
+        self._reloj_detener()
         self._camera("start")
 
     def _close_sheet(self, _e=None) -> None:
@@ -1023,7 +1093,447 @@ class EpaScanner:
                 self.page.pop_dialog()
             except Exception:  # noqa: BLE001
                 pass
+            self._reloj_detener()
             self._camera("start")
+
+    # ------------------------------------------------------------------ #
+    # reloj Bluetooth: diagnostico de conexion y botones
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _uuid_corto(valor: str) -> str:
+        """Resume un UUID Bluetooth a su forma legible (0x1800 -> 1800)."""
+        u = str(valor or "").lower()
+        if (
+            len(u) == 36
+            and u.startswith("0000")
+            and u.endswith("-0000-1000-8000-00805f9b34fb")
+        ):
+            return u[4:8]
+        return u or "?"
+
+    def _open_reloj(self, _e=None) -> None:
+        """Abre el diagnostico del reloj Bluetooth (solo en el APK)."""
+        if not self._reloj_disponible():
+            return
+        self.reloj_view = self._make_reloj()
+        self._reloj_id = ""
+        self._reloj_ocupado = False
+        self._reloj_teclas_on = False
+        self._reloj_teclas_log = []
+        self.reloj_estado.value = (
+            "Pulsa «Buscar por Bluetooth» con el reloj encendido y cerca."
+        )
+        self.reloj_estado.color = MUTED
+        self.reloj_lista.controls = []
+        self.reloj_detalle.value = ""
+        self.reloj_escucha.value = ""
+        self.reloj_teclas.value = ""
+        self.reloj_btn_buscar.disabled = False
+        self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_teclas.content = "Probar botones"
+        self.reloj_panel.content = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.WATCH, size=18, color=ACCENT),
+                        ft.Text(
+                            "Reloj Bluetooth",
+                            size=16,
+                            weight=ft.FontWeight.BOLD,
+                        ),
+                        ft.Container(expand=True),
+                        ft.TextButton(
+                            "Cerrar", on_click=self._close_sheet
+                        ),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Text(
+                    "1) Abre la app del reloj y pulsa «Buscar por Bluetooth»: "
+                    "así se anuncia el reloj.\n"
+                    "2) Cierra la app del reloj (o ciérrala a la fuerza) y toca "
+                    "el reloj en la lista para ver sus servicios GATT.\n"
+                    "3) «Escuchar 15 s» recibe lo que el reloj notifique. "
+                    "«Probar botones» mira si sus botones llegan al teléfono "
+                    "como teclas multimedia.",
+                    size=11,
+                    color=MUTED,
+                ),
+                ft.Row([self.reloj_btn_buscar], spacing=8),
+                ft.Row(
+                    [self.reloj_btn_escuchar, self.reloj_btn_teclas],
+                    spacing=8,
+                ),
+                self.reloj_estado,
+                self.reloj_lista,
+                self.reloj_detalle,
+                self.reloj_escucha,
+                self.reloj_teclas,
+                self.reloj_view,
+            ],
+            spacing=8,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+        self.reloj_panel.visible = True
+        self.result_card.visible = False
+        self.link_panel.visible = False
+        self.product_panel.visible = False
+        self._open_sheet(self.reloj_panel)
+        self._run(self._reloj_estado_async)
+
+    async def _reloj_estado_async(self) -> None:
+        """Pregunta al telefono si el Bluetooth esta encendido."""
+        view = self.reloj_view
+        if view is None:
+            return
+        try:
+            res = await view.estado()
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if view is not self.reloj_view:
+            return
+        if not res.get("ok"):
+            self.reloj_estado.value = (
+                f"Bluetooth no disponible: {res.get('error') or 'error'}"
+            )
+            self.reloj_estado.color = RED
+        else:
+            ble = str(res.get("ble") or "")
+            if ble == "poweredOn":
+                self.reloj_estado.value = (
+                    "Bluetooth encendido. Busca el reloj con «Buscar por "
+                    "Bluetooth»."
+                )
+                self.reloj_estado.color = MUTED
+            elif ble == "poweredOff":
+                self.reloj_estado.value = (
+                    "El Bluetooth del teléfono está apagado. Enciéndelo y "
+                    "vuelve a intentar."
+                )
+                self.reloj_estado.color = RED
+            elif ble == "unauthorized":
+                self.reloj_estado.value = (
+                    "Falta permiso de Bluetooth: pulsa «Buscar por Bluetooth» "
+                    "y acepta."
+                )
+                self.reloj_estado.color = RED
+            else:
+                self.reloj_estado.value = (
+                    f"Bluetooth: {ble or 'desconocido'}. Pulsa «Buscar por "
+                    "Bluetooth»."
+                )
+                self.reloj_estado.color = MUTED
+        self.page.update()
+
+    def _reloj_detener(self) -> None:
+        """Apaga la prueba de botones al cerrar el panel."""
+        if not self._reloj_teclas_on:
+            return
+        self._reloj_teclas_on = False
+        self.reloj_btn_teclas.content = "Probar botones"
+        view = self.reloj_view
+        if view is None:
+            return
+
+        async def _parar() -> None:
+            try:
+                await view.teclas(False)
+            except Exception:  # noqa: BLE001 - el panel ya se cerro
+                pass
+
+        self._run(_parar)
+
+    def _reloj_buscar(self, _e=None) -> None:
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self._run(self._reloj_buscar_async)
+
+    async def _reloj_buscar_async(self) -> None:
+        view = self.reloj_view
+        if view is None:
+            return
+        self._reloj_ocupado = True
+        self.reloj_btn_buscar.disabled = True
+        self.reloj_btn_escuchar.disabled = True
+        self.reloj_estado.value = "Buscando dispositivos Bluetooth (8 s)…"
+        self.reloj_estado.color = MUTED
+        self.reloj_lista.controls = []
+        self.reloj_detalle.value = ""
+        self.reloj_escucha.value = ""
+        self.page.update()
+        try:
+            res = await view.escanear(8)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        self._reloj_ocupado = False
+        if view is not self.reloj_view:
+            return
+        self.reloj_btn_buscar.disabled = False
+        if not res.get("ok"):
+            self.reloj_estado.value = (
+                f"No se pudo escanear: {res.get('error') or 'error'}"
+            )
+            self.reloj_estado.color = RED
+            self.page.update()
+            return
+        devices = res.get("dispositivos") or []
+        total = int(res.get("total") or len(devices))
+        if not devices:
+            self.reloj_estado.value = (
+                "No apareció ningún dispositivo. Acerca el reloj, enciéndelo "
+                "y abre su app para que se anuncie."
+            )
+            self.reloj_estado.color = RED
+            self.page.update()
+            return
+        self.reloj_estado.value = (
+            f"{total} dispositivo(s). Toca el reloj en la lista para leer sus "
+            "servicios GATT."
+        )
+        self.reloj_estado.color = MUTED
+        self.reloj_lista.controls = [
+            self._reloj_fila(d) for d in devices[:12] if isinstance(d, dict)
+        ]
+        self.page.update()
+
+    def _reloj_fila(self, dev: dict) -> ft.Control:
+        """Una fila de la lista de dispositivos Bluetooth encontrados."""
+        nombre = str(dev.get("nombre") or "").strip() or "(sin nombre)"
+        pid = str(dev.get("id") or "")
+        rssi = dev.get("rssi", "")
+        partes = [pid, f"{rssi} dBm"]
+        servicios = [
+            self._uuid_corto(str(s)) for s in (dev.get("servicios") or [])[:4]
+        ]
+        if servicios:
+            partes.append("servicios: " + ", ".join(servicios))
+        fabricante = dev.get("fabricante") or []
+        if fabricante:
+            partes.append(
+                "fab: " + "; ".join(str(x) for x in list(fabricante)[:2])
+            )
+        return ft.Container(
+            bgcolor=BG,
+            border_radius=10,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+            content=ft.ListTile(
+                leading=ft.Icon(ft.Icons.WATCH, color=ACCENT),
+                title=ft.Text(nombre, size=13),
+                subtitle=ft.Text(
+                    " · ".join(partes), size=10, color=MUTED, max_lines=3
+                ),
+                on_click=lambda _e, d=dict(dev): self._reloj_conectar(d),
+            ),
+        )
+
+    def _reloj_conectar(self, dev: dict) -> None:
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self._run(lambda: self._reloj_conectar_async(dev))
+
+    async def _reloj_conectar_async(self, dev: dict) -> None:
+        view = self.reloj_view
+        if view is None:
+            return
+        pid = str(dev.get("id") or "")
+        nombre = str(dev.get("nombre") or "").strip() or "(sin nombre)"
+        if not pid:
+            return
+        self._reloj_ocupado = True
+        self._reloj_id = pid
+        self.reloj_btn_buscar.disabled = True
+        self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_teclas.disabled = True
+        self.reloj_estado.value = (
+            f"Conectando a {nombre} y leyendo sus servicios…"
+        )
+        self.reloj_estado.color = MUTED
+        self.reloj_detalle.value = ""
+        self.reloj_escucha.value = ""
+        self.page.update()
+        try:
+            res = await view.conectar(pid)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        self._reloj_ocupado = False
+        if view is not self.reloj_view:
+            return
+        self.reloj_btn_buscar.disabled = False
+        self.reloj_btn_teclas.disabled = False
+        if not res.get("ok"):
+            self.reloj_btn_escuchar.disabled = True
+            self.reloj_estado.value = (
+                f"No se pudo conectar: {res.get('error') or 'error'}.\n"
+                "Si la app del reloj está abierta o conectada, ciérrala (o "
+                "quítala de recientes) y vuelve a tocar el reloj."
+            )
+            self.reloj_estado.color = RED
+            self.page.update()
+            return
+        servicios = res.get("servicios") or []
+        lineas = [
+            f"Dispositivo: {nombre} ({pid})",
+            f"Servicios GATT: {len(servicios)}",
+        ]
+        for svc in servicios:
+            if not isinstance(svc, dict):
+                continue
+            lineas.append(f"• {self._uuid_corto(str(svc.get('uuid') or ''))}")
+            for ch in svc.get("caracteristicas") or []:
+                if not isinstance(ch, dict):
+                    continue
+                props = ", ".join(
+                    str(p) for p in (ch.get("propiedades") or [])
+                )
+                lineas.append(
+                    f"   – {self._uuid_corto(str(ch.get('uuid') or ''))} "
+                    f"[{props}]"
+                )
+        lecturas = res.get("lecturas") or []
+        if lecturas:
+            lineas.append("")
+            lineas.extend(str(x) for x in lecturas)
+        texto = "\n".join(lineas)
+        if len(texto) > 6000:
+            texto = texto[:6000] + "\n…"
+        self.reloj_detalle.value = texto
+        self.reloj_btn_escuchar.disabled = False
+        self.reloj_estado.value = (
+            "Leído. Con la app del reloj cerrada, pulsa «Escuchar 15 s» para "
+            "ver qué notifica el reloj (abre su app o mueve sus pantallas "
+            "mientras escucha)."
+        )
+        self.reloj_estado.color = MUTED
+        self.page.update()
+
+    def _reloj_escuchar(self, _e=None) -> None:
+        if self.reloj_view is None or self._reloj_ocupado or not self._reloj_id:
+            return
+        self._run(self._reloj_escuchar_async)
+
+    async def _reloj_escuchar_async(self) -> None:
+        view = self.reloj_view
+        pid = self._reloj_id
+        if view is None or not pid:
+            return
+        self._reloj_ocupado = True
+        self.reloj_btn_buscar.disabled = True
+        self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_teclas.disabled = True
+        self.reloj_estado.value = (
+            "Escuchando 15 s… abre la app del reloj o pulsa sus botones."
+        )
+        self.reloj_estado.color = MUTED
+        self.reloj_escucha.value = ""
+        self.page.update()
+        try:
+            res = await view.escuchar(pid, 15)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        self._reloj_ocupado = False
+        if view is not self.reloj_view:
+            return
+        self.reloj_btn_buscar.disabled = False
+        self.reloj_btn_escuchar.disabled = False
+        self.reloj_btn_teclas.disabled = False
+        if not res.get("ok"):
+            self.reloj_estado.value = (
+                f"No se pudo escuchar: {res.get('error') or 'error'}"
+            )
+            self.reloj_estado.color = RED
+            self.reloj_escucha.value = ""
+            self.page.update()
+            return
+        paquetes = res.get("paquetes") or []
+        suscritos = [
+            self._uuid_corto(str(x)) for x in (res.get("suscritos") or [])
+        ]
+        lineas = [
+            "Suscrito a: "
+            + (", ".join(suscritos) if suscritos else "ninguna característica")
+        ]
+        if not paquetes:
+            lineas.append("No llegaron notificaciones en 15 s.")
+        for i, p in enumerate(
+            [x for x in paquetes if isinstance(x, dict)][:40], start=1
+        ):
+            lineas.append(
+                f"{i}. {self._uuid_corto(str(p.get('uuid') or ''))}: "
+                f"{p.get('hex') or ''} · {p.get('ascii') or ''}"
+            )
+        self.reloj_escucha.value = "\n".join(lineas)
+        self.reloj_estado.value = "Escucha terminada. Se desconectó del reloj."
+        self.reloj_estado.color = MUTED
+        self.page.update()
+
+    def _reloj_teclas_click(self, _e=None) -> None:
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self._run(self._reloj_teclas_toggle)
+
+    async def _reloj_teclas_toggle(self) -> None:
+        view = self.reloj_view
+        if view is None:
+            return
+        activar = not self._reloj_teclas_on
+        try:
+            res = await view.teclas(activar)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if view is not self.reloj_view:
+            return
+        if not res.get("ok"):
+            self.reloj_teclas.color = RED
+            self.reloj_teclas.value = (
+                f"No se pudo: {res.get('error') or 'error'}"
+            )
+            self.page.update()
+            return
+        self._reloj_teclas_on = activar
+        self.reloj_btn_teclas.content = (
+            "Detener prueba" if activar else "Probar botones"
+        )
+        if activar:
+            self._reloj_teclas_log = []
+            self.reloj_teclas.color = MUTED
+            self.reloj_teclas.value = (
+                "Escuchando teclas… pulsa los botones del reloj (con música "
+                "sonando en el teléfono o en el reloj). Si no aparece nada, "
+                "sus botones no llegan como teclas multimedia."
+            )
+        else:
+            if not self._reloj_teclas_log:
+                self.reloj_teclas.value = (
+                    "Prueba detenida. No llegó ninguna tecla."
+                )
+            else:
+                self.reloj_teclas.value = "\n".join(self._reloj_teclas_log)
+        self.page.update()
+
+    def _on_reloj_tecla(self, e) -> None:
+        """Aviso del telefono: llego una tecla multimedia (boton del reloj)."""
+        datos = getattr(e, "data", None)
+        if isinstance(datos, str):
+            try:
+                datos = json.loads(datos)
+            except ValueError:
+                datos = {}
+        if not isinstance(datos, dict):
+            datos = {}
+        nombre = str(datos.get("nombre") or "TECLA")
+        codigo = datos.get("codigo", "?")
+        self._reloj_teclas_log.append(
+            f"#{len(self._reloj_teclas_log) + 1} · {nombre} (código {codigo})"
+        )
+        del self._reloj_teclas_log[:-12]
+        if self._reloj_teclas_on:
+            self.reloj_teclas.value = "\n".join(self._reloj_teclas_log)
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001 - panel cerrado
+            pass
 
     def _show_match(self, m: Match, source: str = "") -> None:
         self._current = m
@@ -1098,6 +1608,7 @@ class EpaScanner:
         self.result_card.visible = True
         self.link_panel.visible = False
         self.product_panel.visible = False
+        self.reloj_panel.visible = False
 
         if source == "voz":
             self._set_status(f"Dictado: {m.sku}")
@@ -1142,6 +1653,8 @@ class EpaScanner:
         )
         self.link_panel.visible = True
         self.result_card.visible = False
+        self.product_panel.visible = False
+        self.reloj_panel.visible = False
         self._set_status("Código sin identificar")
         self._open_sheet(self.link_panel)
 
@@ -1316,6 +1829,7 @@ class EpaScanner:
         self.product_panel.visible = True
         self.result_card.visible = False
         self.link_panel.visible = False
+        self.reloj_panel.visible = False
         self._fill_products(query)
         self._open_sheet(self.product_panel)
 

@@ -47,3 +47,61 @@ class ScanView(ft.LayoutControl):
             except ValueError:
                 return {"raw": result}
         return result or {}
+
+
+@ft.control("EpaRelojView")
+class RelojView(ft.LayoutControl):
+    """Diagnostico del reloj Bluetooth (BLE): escanear, GATT y teclas.
+
+    No dibuja nada: es el puente hacia el Bluetooth del telefono y hacia la
+    MediaSession que escucha las teclas multimedia. Todos los metodos
+    devuelven un dict con ``ok`` y, si falla, ``error``.
+    """
+
+    on_tecla: Optional[ft.ControlEventHandler["RelojView"]] = None
+
+    @staticmethod
+    def _dict(result) -> dict:
+        if isinstance(result, dict):
+            return result
+        if isinstance(result, str):
+            try:
+                data = json.loads(result)
+            except ValueError:
+                return {"ok": False, "error": result}
+            if isinstance(data, dict):
+                return data
+        return {"ok": False, "error": "sin respuesta del teléfono"}
+
+    async def estado(self) -> dict:
+        """Estado del Bluetooth: encendido, apagado, sin permiso..."""
+        return self._dict(await self._invoke_method(method_name="estado"))
+
+    async def escanear(self, segundos: int = 8) -> dict:
+        """Busca dispositivos BLE cercanos y devuelve sus anuncios."""
+        res = await self._invoke_method(
+            method_name="escanear", arguments={"segundos": int(segundos)}
+        )
+        return self._dict(res)
+
+    async def conectar(self, device_id: str) -> dict:
+        """Conecta, lee servicios GATT y datos estandar; luego desconecta."""
+        res = await self._invoke_method(
+            method_name="conectar", arguments={"id": str(device_id)}
+        )
+        return self._dict(res)
+
+    async def escuchar(self, device_id: str, segundos: int = 15) -> dict:
+        """Se suscribe a las notificaciones del reloj y anota lo que llegue."""
+        res = await self._invoke_method(
+            method_name="escuchar",
+            arguments={"id": str(device_id), "segundos": int(segundos)},
+        )
+        return self._dict(res)
+
+    async def teclas(self, activar: bool = True) -> dict:
+        """Abre/cierra la sesion multimedia que oye los botones del reloj."""
+        res = await self._invoke_method(
+            method_name="teclas", arguments={"activar": bool(activar)}
+        )
+        return self._dict(res)

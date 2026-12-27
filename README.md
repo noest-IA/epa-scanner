@@ -59,6 +59,32 @@ El botón **▤** de la cabecera abre la pantalla *Datos del catálogo*:
 Ese diagnóstico es lo primero que hay que mirar si la cámara o el micrófono no
 responden en un teléfono concreto: dice exactamente qué pieza falló.
 
+## Reloj Bluetooth (diagnóstico)
+
+El botón ⌚ de la cabecera (solo en el APK) abre el panel *Reloj Bluetooth*,
+un diagnóstico local (sin internet) para averiguar cómo se conecta el reloj al
+teléfono y si sus botones se pueden usar desde la app:
+
+- **Buscar por Bluetooth**: escanea durante 8 s y lista los dispositivos BLE
+  cercanos con su identificador, señal (dBm), servicios anunciados y datos de
+  fabricante. Conviene abrir un momento la app del reloj para que el reloj se
+  anuncie.
+- **Tocar un dispositivo**: se conecta, lee sus servicios y características
+  GATT (UUID y propiedades: `read`, `write`, `notify`…) y los datos estándar
+  legibles (nombre, modelo, firmware, fabricante, batería). El reloj solo
+  admite un cliente Bluetooth a la vez, así que hay que cerrar (o forzar el
+  cierre de) la app del fabricante antes de conectarse.
+- **Escuchar 15 s**: se vuelve a conectar, se suscribe a todas las
+  características con notificación/indicación y muestra en hexadecimal y texto
+  lo que el reloj envíe durante esos 15 s.
+- **Probar botones**: abre una sesión multimedia de Android y anota las teclas
+  multimedia (`PLAY_PAUSE`, `NEXT`, `PREVIOUS`, …) que lleguen al pulsar los
+  botones del reloj. Si no aparece ninguna, el reloj no las reenvía como teclas
+  del sistema.
+
+Las lecturas largas (GATT y paquetes) se pueden seleccionar y copiar para
+compartirlas.
+
 ## Latido en la pantalla principal
 
 Debajo del estado hay una línea pequeña que se refresca sola cada pocos
@@ -99,6 +125,7 @@ epa-scanner/
   app/src/paths.py             base del APK: CSV de assets -> SQLite local
   app/src/voz.py               palabras en español -> dígitos
   app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (barras y texto)
+                               y diagnóstico del reloj BLE (Dart + plugin Android)
   app/pyproject.toml           configuración de `flet build`
   app/src/assets/epa_ve.csv    catálogo empaquetado (2,4 MB)
   tests/                       pruebas sin red ni cámara
@@ -173,6 +200,10 @@ de un segundo.
 |---|---|
 | `CAMERA` | leer el código de barras con ML Kit |
 | `RECORD_AUDIO` | dictar el número del artículo |
+| `BLUETOOTH_SCAN` | buscar dispositivos BLE (diagnóstico del reloj, Android 12+) |
+| `BLUETOOTH_CONNECT` | conectarse y leer el GATT del reloj (Android 12+) |
+| `ACCESS_FINE_LOCATION` | escaneo BLE en Android 11 y anteriores |
+| `BLUETOOTH` / `BLUETOOTH_ADMIN` | escaneo BLE en Android 11 y anteriores (los aporta `universal_ble` con `maxSdkVersion=30`) |
 
 Si el teléfono niega un permiso, la app sigue funcionando con las otras dos
 entradas y lo avisa en pantalla.
@@ -193,7 +224,9 @@ deduplicación por SKU.
 
 `test_ui` construye todos los controles de Flet (que validan tipos al crearse) y
 ejercita cámara (con un doble de prueba), dictado, panel de resultado, panel
-*Vincular* e historial, sin abrir ventana ni usar el teléfono.
+*Vincular*, buscador de productos, diagnóstico del reloj (escaneo, GATT,
+escucha y botones, con un doble del control nativo) e historial, sin abrir
+ventana ni usar el teléfono.
 
 ## Compatibilidad
 
@@ -205,6 +238,9 @@ ejercita cámara (con un doble de prueba), dictado, panel de resultado, panel
 - **flet-stt 0.3.0**: usa el servicio de voz del sistema. En Android sin datos
   funciona si el idioma español está descargado (Ajustes → Voz → Reconocimiento
   sin conexión).
+- **universal_ble 3.5.1**: Bluetooth LE (escaneo, GATT, notificaciones) para el
+  diagnóstico del reloj. El plugin Java propio (`EpaRelojPlugin`) abre una
+  `MediaSession` en pausa para oír las teclas multimedia de los botones.
 
 ## Notas de uso responsable
 

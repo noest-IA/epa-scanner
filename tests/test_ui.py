@@ -94,6 +94,107 @@ class FakeScanner(ft.Column):
         }
 
 
+class FakeReloj(ft.Column):
+    """Doble del control nativo del reloj: respuestas BLE prefijadas."""
+
+    estado_inicial = {"ok": True, "ble": "poweredOn", "plataforma": "android"}
+
+    def __init__(self, on_tecla=None, **kwargs) -> None:
+        super().__init__(controls=[], **kwargs)
+        self.on_tecla = on_tecla
+        self.estado_res = dict(type(self).estado_inicial)
+        self.escanear_res = {
+            "ok": True,
+            "dispositivos": [
+                {
+                    "id": "AA:BB:CC:DD:EE:FF",
+                    "nombre": "PRO 11 ULTRA 3 SET",
+                    "rssi": -55,
+                    "servicios": ["0000fee7-0000-1000-8000-00805f9b34fb"],
+                    "fabricante": ["0x0e1a:0x0102"],
+                    "datos": {},
+                    "emparejado": False,
+                },
+                {
+                    "id": "11:22:33:44:55:66",
+                    "nombre": "",
+                    "rssi": -80,
+                    "servicios": [],
+                    "fabricante": [],
+                    "datos": {},
+                    "emparejado": False,
+                },
+            ],
+            "total": 2,
+            "error": "",
+        }
+        self.conectar_res = {
+            "ok": True,
+            "servicios": [
+                {
+                    "uuid": "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+                    "caracteristicas": [
+                        {
+                            "uuid": "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+                            "propiedades": ["write", "writeWithoutResponse"],
+                        },
+                        {
+                            "uuid": "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
+                            "propiedades": ["notify"],
+                        },
+                    ],
+                },
+                {
+                    "uuid": "0000180f-0000-1000-8000-00805f9b34fb",
+                    "caracteristicas": [
+                        {
+                            "uuid": "00002a19-0000-1000-8000-00805f9b34fb",
+                            "propiedades": ["read"],
+                        }
+                    ],
+                },
+            ],
+            "lecturas": ["Batería (2a19): 84 %"],
+            "error": "",
+        }
+        self.escuchar_res = {
+            "ok": True,
+            "paquetes": [
+                {
+                    "uuid": "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
+                    "hex": "AB 00 04 FF 92 01",
+                    "ascii": "·",
+                }
+            ],
+            "suscritos": ["6e400003-b5a3-f393-e0a9-e50e24dcca9e"],
+            "error": "",
+        }
+        self.teclas_res = {"ok": True, "estado": "ok"}
+        self.escaneos: list[int] = []
+        self.conectados: list[str] = []
+        self.escuchas: list[tuple[str, int]] = []
+        self.teclas_llamadas: list[bool] = []
+
+    async def estado(self) -> dict:
+        return dict(self.estado_res)
+
+    async def escanear(self, segundos: int = 8) -> dict:
+        self.escaneos.append(segundos)
+        return dict(self.escanear_res)
+
+    async def conectar(self, device_id: str) -> dict:
+        self.conectados.append(device_id)
+        return dict(self.conectar_res)
+
+    async def escuchar(self, device_id: str, segundos: int = 15) -> dict:
+        self.escuchas.append((device_id, segundos))
+        return dict(self.escuchar_res)
+
+    async def teclas(self, activar: bool = True) -> dict:
+        self.teclas_llamadas.append(activar)
+        return dict(self.teclas_res)
+
+
 class SttRoto:
     """Doble de flet_stt con el motor averiado: initialize() lanza error."""
 
@@ -180,6 +281,8 @@ def main() -> int:
         app_module.HAS_SCANNER = False
         app_module.HAS_VOICE = False
         app_module.ScanView = None
+        app_module.HAS_RELOJ = False
+        app_module.RelojView = None
 
         page = FakePage()
         app = app_module.EpaScanner(page)
@@ -187,6 +290,11 @@ def main() -> int:
         check("UI agregada a la pagina", len(page.controls) == 1)
         check("sin camara no hay vista de escaneo", app.scanner is None)
         check("linterna oculta sin camara", not app.torch_button.visible)
+        check("sin extension el boton del reloj esta oculto",
+              not app.reloj_button.visible)
+        app._open_reloj()
+        check("sin extension no abre el panel del reloj",
+              not app.reloj_panel.visible)
 
         async def run() -> None:
             await app.start()
@@ -441,9 +549,180 @@ def main() -> int:
 
         loop.run_until_complete(run_camera())
 
+        # --- diagnostico del reloj Bluetooth (doble del control nativo) --- #
+        app_module.HAS_SCANNER = False
+        app_module.ScanView = None
+        app_module.HAS_RELOJ = True
+        app_module.RelojView = FakeReloj
+
+        page3 = FakePage()
+        app3 = app_module.EpaScanner(page3)
+        app3.build()
+        check("boton del reloj visible con la extension", app3.reloj_button.visible)
+        check("vista del reloj se crea al abrir el panel", app3.reloj_view is None)
+
+        async def run_reloj() -> None:
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            check("panel del reloj abierto",
+                  app3.reloj_panel.visible and len(page3.dialogs) == 1)
+            check("vista del reloj montada en el panel",
+                  isinstance(app3.reloj_view, FakeReloj))
+            check("estado de Bluetooth encendido",
+                  "Bluetooth encendido" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+            check("escuchar deshabilitado sin conectar",
+                  app3.reloj_btn_escuchar.disabled)
+
+            view = app3.reloj_view
+            app3._reloj_buscar()
+            await asyncio.sleep(0.05)
+            check("escaneo pide 8 s", view.escaneos == [8], str(view.escaneos))
+            check("lista con los dispositivos",
+                  len(app3.reloj_lista.controls) == 2,
+                  str(len(app3.reloj_lista.controls)))
+            check("aviso de dispositivos",
+                  "2 dispositivo(s)" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+
+            # tocar la primera fila conecta y lee el GATT
+            fila = app3.reloj_lista.controls[0]
+            fila.content.on_click(None)
+            await asyncio.sleep(0.05)
+            check("conecta al dispositivo elegido",
+                  view.conectados == ["AA:BB:CC:DD:EE:FF"],
+                  str(view.conectados))
+            detalle = app3.reloj_detalle.value
+            check("GATT con servicio y caracteristica",
+                  "6e400001-b5a3-f393-e0a9-e50e24dcca9e" in detalle
+                  and "– 6e400003-b5a3-f393-e0a9-e50e24dcca9e [notify]" in detalle,
+                  detalle[:220])
+            check("GATT resume UUID corto",
+                  "• 180f" in detalle and "– 2a19 [read]" in detalle,
+                  detalle[:220])
+            check("lectura de bateria",
+                  "Batería (2a19): 84 %" in detalle, detalle[:220])
+            check("escuchar habilitado tras conectar",
+                  not app3.reloj_btn_escuchar.disabled)
+
+            app3._reloj_escuchar()
+            await asyncio.sleep(0.05)
+            check("escucha 15 s",
+                  view.escuchas == [("AA:BB:CC:DD:EE:FF", 15)],
+                  str(view.escuchas))
+            check("paquete BLE en hexadecimal",
+                  "AB 00 04 FF 92 01" in app3.reloj_escucha.value,
+                  app3.reloj_escucha.value)
+            check("caracteristica suscrita",
+                  "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+                  in app3.reloj_escucha.value,
+                  app3.reloj_escucha.value[:120])
+
+            app3._reloj_teclas_click()
+            await asyncio.sleep(0.05)
+            check("prueba de botones activa",
+                  view.teclas_llamadas == [True], str(view.teclas_llamadas))
+            check("boton cambia a detener",
+                  app3.reloj_btn_teclas.content == "Detener prueba",
+                  app3.reloj_btn_teclas.content)
+            app3._on_reloj_tecla(
+                SimpleNamespace(
+                    data=json.dumps(
+                        {"codigo": 85, "nombre": "PLAY_PAUSE", "accion": "DOWN"}
+                    )
+                )
+            )
+            check("tecla del reloj anotada",
+                  "PLAY_PAUSE" in app3.reloj_teclas.value
+                  and "85" in app3.reloj_teclas.value,
+                  app3.reloj_teclas.value)
+            app3._reloj_teclas_click()
+            await asyncio.sleep(0.05)
+            check("prueba de botones se detiene",
+                  view.teclas_llamadas == [True, False],
+                  str(view.teclas_llamadas))
+            check("boton vuelve a probar",
+                  app3.reloj_btn_teclas.content == "Probar botones")
+            check("teclas oidas se conservan",
+                  "PLAY_PAUSE" in app3.reloj_teclas.value,
+                  app3.reloj_teclas.value)
+
+            # cerrar el panel con la prueba activa la detiene
+            app3._reloj_teclas_click()
+            await asyncio.sleep(0.05)
+            app3._close_sheet()
+            await asyncio.sleep(0.05)
+            check("cerrar el panel detiene la prueba",
+                  view.teclas_llamadas == [True, False, True, False],
+                  str(view.teclas_llamadas))
+            check("panel del reloj cerrado", len(page3.dialogs) == 0)
+
+            # error de escaneo se muestra en rojo
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            vista = app3.reloj_view
+            vista.escanear_res = {"ok": False, "error": "permiso denegado"}
+            app3._reloj_buscar()
+            await asyncio.sleep(0.05)
+            check("error de escaneo visible",
+                  "permiso denegado" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+            check("error de escaneo en rojo",
+                  app3.reloj_estado.color == app_module.RED)
+
+            # conectar fallido explica que se cierre la app del reloj
+            vista.conectar_res = {"ok": False, "error": "GATT 133"}
+            vista2 = app3.reloj_view
+            app3._reloj_conectar({"id": "AA:BB:CC:DD:EE:FF", "nombre": "Reloj"})
+            await asyncio.sleep(0.05)
+            check("error de conexion explica cerrar la app del reloj",
+                  "GATT 133" in app3.reloj_estado.value
+                  and "ciérrala" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+            check("error de conexion deshabilita escuchar",
+                  app3.reloj_btn_escuchar.disabled)
+            check("vista usada en la conexion", vista2.conectados == ["AA:BB:CC:DD:EE:FF"])
+            app3._close_sheet()
+
+            # sin Bluetooth encendido lo avisa al abrir
+            FakeReloj.estado_inicial = {
+                "ok": True,
+                "ble": "poweredOff",
+                "plataforma": "android",
+            }
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            check("bluetooth apagado se avisa",
+                  "apagado" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+            check("bluetooth apagado en rojo",
+                  app3.reloj_estado.color == app_module.RED)
+            app3._close_sheet()
+            FakeReloj.estado_inicial = {
+                "ok": True,
+                "ble": "poweredOn",
+                "plataforma": "android",
+            }
+
+            # escaneo sin resultados
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            vista = app3.reloj_view
+            vista.escanear_res = {"ok": True, "dispositivos": [], "total": 0}
+            app3._reloj_buscar()
+            await asyncio.sleep(0.05)
+            check("escaneo vacio avisa",
+                  "No apareció ningún dispositivo" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+            app3._close_sheet()
+
+        loop.run_until_complete(run_reloj())
+
         app_module.HAS_SCANNER = False
         app_module.ScanView = None
         app_module.HAS_VOICE = False
+        app_module.HAS_RELOJ = False
+        app_module.RelojView = None
 
     loop.close()
     print("\nOK" if failures == 0 else f"\n{failures} fallo(s)")

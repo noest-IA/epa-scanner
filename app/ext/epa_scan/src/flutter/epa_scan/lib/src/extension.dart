@@ -25,11 +25,16 @@ import 'package:flutter/material.dart';
 import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
+import 'reloj.dart';
+
 class Extension extends FletExtension {
   @override
   Widget? createWidget(Key? key, Control control) {
     if (control.type == "EpaScanView") {
       return ScanView(key: key, control: control);
+    }
+    if (control.type == "EpaRelojView") {
+      return RelojView(key: key, control: control);
     }
     return null;
   }
