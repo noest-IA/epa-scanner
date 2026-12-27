@@ -18,7 +18,9 @@ dependencies:
   # 0.17+ exige Dart 3.12 y el Flutter del build no llega.
   google_mlkit_text_recognition: ^0.16.0
   # Bluetooth LE para el diagnostico del reloj (escaneo, GATT, notificaciones).
-  universal_ble: ^3.5.1
+  # Fijado en 3.1.0: 3.1.1+ usa bluez 0.9 -> dbus 0.8, que choca con el
+  # battery_plus de flet 1.1.4 (upower 0.7 -> dbus 0.7). 3.1.0 usa bluez 0.8.
+  universal_ble: 3.1.0
 
 flutter:
   plugin:

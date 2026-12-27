@@ -238,9 +238,11 @@ ventana ni usar el teléfono.
 - **flet-stt 0.3.0**: usa el servicio de voz del sistema. En Android sin datos
   funciona si el idioma español está descargado (Ajustes → Voz → Reconocimiento
   sin conexión).
-- **universal_ble 3.5.1**: Bluetooth LE (escaneo, GATT, notificaciones) para el
-  diagnóstico del reloj. El plugin Java propio (`EpaRelojPlugin`) abre una
-  `MediaSession` en pausa para oír las teclas multimedia de los botones.
+- **universal_ble 3.1.0**: Bluetooth LE (escaneo, GATT, notificaciones) para el
+  diagnóstico del reloj. Fijado en 3.1.0 porque 3.1.1+ arrastra `bluez 0.9` →
+  `dbus 0.8`, incompatible con el `battery_plus` de Flet 1.1.4 (`dbus 0.7`).
+  El plugin Java propio (`EpaRelojPlugin`) abre una `MediaSession` en pausa para
+  oír las teclas multimedia de los botones.
 
 ## Notas de uso responsable
 
