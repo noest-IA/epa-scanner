@@ -1,0 +1,218 @@
+name: REA analisis APK (Doufit)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "URL publica del APK a analizar"
+        required: true
+        type: string
+      expected_sha256:
+        description: "SHA-256 esperado del APK (opcional)"
+        required: false
+        default: ""
+        type: string
+      extra_calls_url:
+        description: "URL opcional a un JSON con llamadas extra para rea batch"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      REA_JADX_OPERATION_TIMEOUT_MS: "600000"
+      REA_JADX_HEAP_MIB: "4096"
+      APK_PATH: ${{ runner.temp }}/target/DoufitPro.apk
+      REPORT_DIR: ${{ runner.temp }}/rea-report
+    steps:
+      - name: Preparar directorio de reporte
+        run: |
+          rm -rf "${REPORT_DIR}"
+          mkdir -p "${REPORT_DIR}/classes" "${REPORT_DIR}/extra" "$(dirname "${APK_PATH}")"
+          echo "Preparado ${REPORT_DIR}"
+
+      - name: Java 21 (JDK completo para JADX)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: x64
+
+      - name: Node.js 24.24.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+
+      - name: Instalar REA 7.2.0 (fijado)
+        run: |
+          npm install --prefix "${RUNNER_TEMP}/rea-tool" --no-audit --no-fund --ignore-scripts --save-exact rea-agents@7.2.0
+          echo "${RUNNER_TEMP}/rea-tool/node_modules/.bin" >> "${GITHUB_PATH}"
+          export PATH="${RUNNER_TEMP}/rea-tool/node_modules/.bin:${PATH}"
+          node --version
+          rea --version
+
+      - name: Descargar y verificar JADX headless MCP 0.8.0
+        run: |
+          mkdir -p "${RUNNER_TEMP}/jadx-mcp"
+          JAR="${RUNNER_TEMP}/jadx-mcp/jadx-headless-mcp-0.8.0-all.jar"
+          curl -fL --retry 3 --retry-delay 2 -o "${JAR}" "https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.8.0/jadx-headless-mcp-0.8.0-all.jar"
+          echo "4b9a01c23845c123c217840182d2b5f2c26a7ca20dec3d08810b310fc80a2372  ${JAR}" | sha256sum -c -
+          echo "REA_JADX_MCP_JAR=${JAR}" >> "${GITHUB_ENV}"
+
+      - name: Descargar APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: |
+          curl -fL --retry 3 --retry-delay 2 -o "${APK_PATH}" "${APK_URL}"
+          ACTUAL_SHA256="$(sha256sum "${APK_PATH}" | awk '{print $1}')"
+          echo "APK sha256: ${ACTUAL_SHA256}"
+          echo "APK bytes: $(stat -c %s "${APK_PATH}")"
+          if [ -n "${EXPECTED_SHA256}" ] && [ "${EXPECTED_SHA256,,}" != "${ACTUAL_SHA256}" ]; then
+            echo "SHA-256 no coincide: esperado ${EXPECTED_SHA256}" >&2
+            exit 1
+          fi
+
+      - name: REA doctor (JADX)
+        run: |
+          set +e
+          rea doctor --provider jadx --json > "${REPORT_DIR}/doctor-jadx.json" 2> "${REPORT_DIR}/doctor-jadx.stderr"
+          code=$?
+          set -e
+          echo "doctor exit=${code}"
+          head -c 4000 "${REPORT_DIR}/doctor-jadx.json"
+          if [ "${code}" -ne 0 ]; then
+            echo "REA doctor fallo para JADX" >&2
+            cat "${REPORT_DIR}/doctor-jadx.stderr" >&2
+            exit "${code}"
+          fi
+
+      - name: REA inspect-android-package
+        run: |
+          set +e
+          rea inspect-android-package "${APK_PATH}" --detail complete --json --full-output > "${REPORT_DIR}/package.json" 2> "${REPORT_DIR}/package.stderr"
+          code=$?
+          set -e
+          echo "${code}" > "${REPORT_DIR}/package.exit-code.txt"
+          echo "inspect-package exit=${code} bytes=$(stat -c %s "${REPORT_DIR}/package.json")"
+          if [ "${code}" -ne 0 ]; then head -c 2000 "${REPORT_DIR}/package.stderr" >&2; exit "${code}"; fi
+
+      - name: REA search-android-classes (BLE)
+        run: |
+          set +e
+          rea search-android-classes "${APK_PATH}" "com.lianhezhuli.doufitpro.ble" --limit 500 --json --full-output > "${REPORT_DIR}/ble-classes.json" 2> "${REPORT_DIR}/ble-classes.stderr"
+          code=$?
+          set -e
+          echo "${code}" > "${REPORT_DIR}/ble-classes.exit-code.txt"
+          echo "search exit=${code}"
+          if [ "${code}" -ne 0 ]; then head -c 2000 "${REPORT_DIR}/ble-classes.stderr" >&2; exit "${code}"; fi
+
+      - name: REA inventario de clases BLE (batch)
+        run: |
+          python3 - <<'PY'
+          import json, os
+          apk = os.environ["APK_PATH"]
+          report = os.environ["REPORT_DIR"]
+          classes = [
+              "com.lianhezhuli.doufitpro.BleConstants",
+              "com.lianhezhuli.doufitpro.ble.CommandID",
+              "com.lianhezhuli.doufitpro.ble.IssuedUtil",
+              "com.lianhezhuli.doufitpro.ble.GeneralUtils",
+              "com.lianhezhuli.doufitpro.ble.HealthUtils",
+              "com.lianhezhuli.doufitpro.ble.SettingIssuedUtils",
+              "com.lianhezhuli.doufitpro.ble.SportIssuedUtil",
+              "com.lianhezhuli.doufitpro.ble.MBleManager",
+              "com.lianhezhuli.doufitpro.ble.MBleManager$1",
+              "com.lianhezhuli.doufitpro.ble.MBleManager$2",
+              "com.lianhezhuli.doufitpro.ble.MsgPushHelper",
+              "com.lianhezhuli.doufitpro.ble.MsgPushHelper$1",
+              "com.lianhezhuli.doufitpro.ble.MsgPushHelper$2",
+              "com.lianhezhuli.doufitpro.ble.enums.DataType",
+              "com.lianhezhuli.doufitpro.ble.enums.DeviceContro",
+              "com.lianhezhuli.doufitpro.ble.enums.SettingSuccess",
+              "com.lianhezhuli.doufitpro.ble.infoutils.BleDataUtils",
+              "com.lianhezhuli.doufitpro.ble.bean.AlarmClockBean",
+              "com.lianhezhuli.doufitpro.ble.bean.ByteBean",
+              "com.lianhezhuli.doufitpro.ble.bean.CustomizeWatchFaceBean",
+              "com.lianhezhuli.doufitpro.ble.bean.DevBaseDataUtils",
+              "com.lianhezhuli.doufitpro.ble.bean.DevBloodBean",
+              "com.lianhezhuli.doufitpro.ble.bean.DevDateBean",
+              "com.lianhezhuli.doufitpro.ble.bean.DevSleepBean",
+              "com.lianhezhuli.doufitpro.ble.bean.DevSportBean",
+              "com.lianhezhuli.doufitpro.ble.bean.DrinkWaterBean",
+              "com.lianhezhuli.doufitpro.ble.bean.HeartAutoTestBean",
+              "com.lianhezhuli.doufitpro.ble.bean.NotifyBean",
+              "com.lianhezhuli.doufitpro.ble.bean.OtaBean",
+              "com.lianhezhuli.doufitpro.ble.bean.PartitionTableBean",
+              "com.lianhezhuli.doufitpro.ble.bean.PowerLowerBean",
+              "com.lianhezhuli.doufitpro.ble.bean.SedentaryRemindBean",
+              "com.lianhezhuli.doufitpro.ble.bean.TemperatureAutoTestBean",
+              "com.lianhezhuli.doufitpro.ble.bean.WatchFaceBean",
+              "com.lianhezhuli.doufitpro.ble.callback.BleInfoCallback",
+              "com.lianhezhuli.doufitpro.ble.listener.BleAdapterStateListener",
+              "com.lianhezhuli.doufitpro.ble.listener.BleDataListener",
+              "com.lianhezhuli.doufitpro.ble.listener.BleScanListener",
+              "com.lianhezhuli.doufitpro.ble.listener.BleStateListener",
+              "com.lianhezhuli.doufitpro.ble.utils.AckPackageConfigUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.AlarmClockUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.DateShowUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.DeviceLanguageUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.FindPhoneUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.HexUtil",
+              "com.lianhezhuli.doufitpro.ble.utils.NotifyWriteUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.PlatformUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.ReportUtils",
+              "com.lianhezhuli.doufitpro.ble.utils.SoundPlayUtil",
+              "com.lianhezhuli.doufitpro.ble.utils.UserInfoAndRemindUtils",
+              "com.lianhezhuli.doufitpro.ble.ota.SampleGattAttributes",
+              "com.lianhezhuli.doufitpro.ble.ota.BluetoothLeService",
+              "com.lianhezhuli.doufitpro.ble.ota.CommandUtils",
+              "com.lianhezhuli.doufitpro.ble.ota.OTAUtils",
+              "com.lianhezhuli.doufitpro.ble.ota.OTANotifyWriteUtils",
+          ]
+          calls = []
+          for i, cls in enumerate(classes):
+              calls.append({
+                  "id": f"cls_{i:02d}",
+                  "tool": "inspect_android_class",
+                  "arguments": {"path": apk, "class_name": cls, "detail": "complete"},
+              })
+          with open(os.path.join(report, "calls-classes.json"), "w", encoding="utf-8") as f:
+              json.dump(calls, f, ensure_ascii=False, indent=2)
+          print("calls:", len(calls))
+          PY
+          set +e
+          rea batch "${REPORT_DIR}/calls-classes.json" --out "${REPORT_DIR}/classes" --continue > "${REPORT_DIR}/batch-classes.jsonl" 2> "${REPORT_DIR}/batch-classes.stderr"
+          code=$?
+          set -e
+          echo "${code}" > "${REPORT_DIR}/batch-classes.exit-code.txt"
+          echo "batch classes exit=${code} files=$(ls "${REPORT_DIR}/classes" | wc -l)"
+          if [ "${code}" -ne 0 ]; then tail -c 3000 "${REPORT_DIR}/batch-classes.stderr" >&2; fi
+
+      - name: REA llamadas extra (opcional)
+        if: ${{ inputs.extra_calls_url != '' }}
+        run: |
+          curl -fL --retry 3 -o "${REPORT_DIR}/extra-calls.json" "${{ inputs.extra_calls_url }}"
+          set +e
+          rea batch "${REPORT_DIR}/extra-calls.json" --out "${REPORT_DIR}/extra" --continue > "${REPORT_DIR}/batch-extra.jsonl" 2> "${REPORT_DIR}/batch-extra.stderr"
+          code=$?
+          set -e
+          echo "${code}" > "${REPORT_DIR}/batch-extra.exit-code.txt"
+          echo "batch extra exit=${code} files=$(ls "${REPORT_DIR}/extra" | wc -l)"
+          if [ "${code}" -ne 0 ]; then tail -c 3000 "${REPORT_DIR}/batch-extra.stderr" >&2; fi
+
+      - name: Subir artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-doufit-report
+          path: ${{ runner.temp }}/rea-report
+          if-no-files-found: warn
+          retention-days: 1
