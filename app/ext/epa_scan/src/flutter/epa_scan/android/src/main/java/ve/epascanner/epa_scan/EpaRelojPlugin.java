@@ -6,18 +6,28 @@ package ve.epascanner.epa_scan;
 // en pausa: si ninguna otra app esta reproduciendo, Android le entrega esas
 // teclas aqui y se avisan a Dart -> Python.
 
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.MethodCall;
@@ -59,8 +69,95 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
         } else if ("parar".equals(call.method)) {
             cerrarSesion();
             result.success("ok");
+        } else if ("dispositivos".equals(call.method)) {
+            listarDispositivos(result);
         } else {
             result.notImplemented();
+        }
+    }
+
+    // Dispositivos que el telefono ya conoce: emparejados en Ajustes o con
+    // una conexion GATT abierta (por ejemplo, el reloj mientras su app lo usa).
+    // Asi se obtiene la direccion MAC aunque el reloj no se anuncie al escanear.
+    private void listarDispositivos(MethodChannel.Result result) {
+        if (contexto == null) {
+            result.success(new ArrayList<Map<String, Object>>());
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31
+                && contexto.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+            result.error("sin_permiso", "Falta el permiso de dispositivos cercanos", null);
+            return;
+        }
+        BluetoothManager gestor = (BluetoothManager) contexto.getSystemService(Context.BLUETOOTH_SERVICE);
+        BluetoothAdapter adaptador = gestor == null ? null : gestor.getAdapter();
+        if (adaptador == null || !adaptador.isEnabled()) {
+            result.success(new ArrayList<Map<String, Object>>());
+            return;
+        }
+        Map<String, Map<String, Object>> porDireccion = new HashMap<>();
+        try {
+            Set<BluetoothDevice> vinculados = adaptador.getBondedDevices();
+            if (vinculados != null) {
+                for (BluetoothDevice d : vinculados) {
+                    agregarDispositivo(porDireccion, d, false);
+                }
+            }
+        } catch (SecurityException ignored) {
+            // Sin permiso para los emparejados: se intenta al menos con los conectados.
+        }
+        try {
+            List<BluetoothDevice> conectados = gestor.getConnectedDevices(BluetoothProfile.GATT);
+            if (conectados != null) {
+                for (BluetoothDevice d : conectados) {
+                    agregarDispositivo(porDireccion, d, true);
+                }
+            }
+        } catch (Exception ignored) {
+            // Algunos fabricantes no exponen las conexiones GATT de otras apps.
+        }
+        result.success(new ArrayList<>(porDireccion.values()));
+    }
+
+    private static void agregarDispositivo(
+            Map<String, Map<String, Object>> porDireccion,
+            BluetoothDevice d,
+            boolean conectado) {
+        if (d == null) {
+            return;
+        }
+        String direccion;
+        try {
+            direccion = d.getAddress();
+        } catch (SecurityException e) {
+            return;
+        }
+        if (direccion == null || direccion.isEmpty()) {
+            return;
+        }
+        Map<String, Object> datos = porDireccion.get(direccion);
+        if (datos == null) {
+            datos = new HashMap<>();
+            datos.put("direccion", direccion);
+            String nombre;
+            try {
+                nombre = d.getName();
+            } catch (SecurityException e) {
+                nombre = null;
+            }
+            datos.put("nombre", nombre == null ? "" : nombre);
+            boolean emparejado;
+            try {
+                emparejado = d.getBondState() == BluetoothDevice.BOND_BONDED;
+            } catch (SecurityException e) {
+                emparejado = false;
+            }
+            datos.put("emparejado", emparejado);
+            datos.put("conectado", conectado);
+            porDireccion.put(direccion, datos);
+        } else if (conectado) {
+            datos.put("conectado", true);
         }
     }
 

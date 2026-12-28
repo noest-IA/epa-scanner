@@ -127,6 +127,9 @@ class _RelojViewState extends State<RelojView> {
       case "teclas":
         res = await _teclas(mapa["activar"] == true);
         break;
+      case "dispositivos":
+        res = await _dispositivos();
+        break;
       default:
         res = <String, dynamic>{"ok": false, "error": "metodo desconocido"};
     }
@@ -167,6 +170,54 @@ class _RelojViewState extends State<RelojView> {
         "error": _short(error),
         "plataforma": Platform.operatingSystem,
       };
+    }
+  }
+
+  /// Dispositivos Bluetooth que el telefono ya conoce (emparejados o con
+  /// conexion GATT activa, p. ej. el reloj mientras lo usa su app). Sirve
+  /// para conectar por direccion aunque el reloj no se anuncie en el escaneo.
+  Future<Map<String, dynamic>> _dispositivos() async {
+    try {
+      final dynamic r =
+          await _canalTeclas.invokeMethod<dynamic>("dispositivos");
+      final List<Map<String, dynamic>> lista = <Map<String, dynamic>>[];
+      if (r is List) {
+        for (final dynamic e in r) {
+          if (e is Map) {
+            lista.add(Map<String, dynamic>.from(e));
+          }
+        }
+      }
+      lista.sort((Map<String, dynamic> a, Map<String, dynamic> b) {
+        final int ca = (a["conectado"] == true) ? 0 : 1;
+        final int cb = (b["conectado"] == true) ? 0 : 1;
+        if (ca != cb) {
+          return ca - cb;
+        }
+        final int ea = (a["emparejado"] == true) ? 0 : 1;
+        final int eb = (b["emparejado"] == true) ? 0 : 1;
+        if (ea != eb) {
+          return ea - eb;
+        }
+        return "${a["nombre"] ?? ""}"
+            .toLowerCase()
+            .compareTo("${b["nombre"] ?? ""}".toLowerCase());
+      });
+      return <String, dynamic>{"ok": true, "dispositivos": lista};
+    } on MissingPluginException {
+      return <String, dynamic>{
+        "ok": false,
+        "sin_permiso": false,
+        "error": "Solo disponible en el teléfono (Android)",
+      };
+    } on PlatformException catch (error) {
+      return <String, dynamic>{
+        "ok": false,
+        "sin_permiso": error.code == "sin_permiso",
+        "error": error.message ?? error.code,
+      };
+    } catch (error) {
+      return <String, dynamic>{"ok": false, "error": _short(error)};
     }
   }
 
@@ -220,7 +271,13 @@ class _RelojViewState extends State<RelojView> {
         }
       };
 
-      await UniversalBle.startScan();
+      // Modo de baja latencia: escucha mas seguido que el modo equilibrado,
+      // que puede tardar varios segundos en reportar un anuncio.
+      await UniversalBle.startScan(
+        platformConfig: PlatformConfig(
+          android: AndroidOptions(scanMode: AndroidScanMode.lowLatency),
+        ),
+      );
       await Future<void>.delayed(Duration(seconds: segundos));
       try {
         await UniversalBle.stopScan();

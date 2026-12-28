@@ -278,6 +278,20 @@ class EpaScanner:
             on_click=self._reloj_teclas_click,
             expand=True,
         )
+        self.reloj_dir = ft.TextField(
+            label="Dirección del reloj (MAC)",
+            hint_text="AA:BB:CC:DD:EE:FF",
+            dense=True,
+            border_radius=12,
+            expand=True,
+            on_submit=self._reloj_conectar_dir,
+        )
+        self.reloj_btn_dir = ft.OutlinedButton(
+            "Conectar",
+            icon=ft.Icons.LINK,
+            on_click=self._reloj_conectar_dir,
+        )
+        self.reloj_conocidos = ft.Column(spacing=4)
         self._reloj_id = ""
         self._reloj_ocupado = False
         self._reloj_teclas_on = False
@@ -1128,9 +1142,12 @@ class EpaScanner:
         self.reloj_detalle.value = ""
         self.reloj_escucha.value = ""
         self.reloj_teclas.value = ""
+        self.reloj_dir.value = ""
+        self.reloj_conocidos.controls = []
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_dir.disabled = False
         self.reloj_btn_teclas.content = "Probar botones"
         self.reloj_panel.content = ft.Column(
             [
@@ -1151,10 +1168,13 @@ class EpaScanner:
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 ft.Text(
-                    "1) Abre la app del reloj y pulsa «Buscar por Bluetooth»: "
-                    "así se anuncia el reloj.\n"
-                    "2) Cierra la app del reloj (o ciérrala a la fuerza) y toca "
-                    "el reloj en la lista para ver sus servicios GATT.\n"
+                    "1) Cierra Duofit Pro (o fuerza su cierre): mientras el "
+                    "reloj está conectado a ella no se anuncia. Enciende el "
+                    "reloj, mantenlo cerca y pulsa «Buscar por Bluetooth» "
+                    "(12 s).\n"
+                    "2) Toca el reloj en la lista para ver sus servicios GATT. "
+                    "Si no aparece, escribe su dirección MAC o toca un "
+                    "dispositivo conocido del teléfono.\n"
                     "3) «Escuchar 15 s» recibe lo que el reloj notifique. "
                     "«Probar botones» mira si sus botones llegan al teléfono "
                     "como teclas multimedia.",
@@ -1166,6 +1186,18 @@ class EpaScanner:
                     [self.reloj_btn_escuchar, self.reloj_btn_teclas],
                     spacing=8,
                 ),
+                ft.Text(
+                    "¿No aparece en la búsqueda? Conecta por dirección "
+                    "(Duofit Pro cerrada):",
+                    size=11,
+                    color=MUTED,
+                ),
+                ft.Row(
+                    [self.reloj_dir, self.reloj_btn_dir],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                self.reloj_conocidos,
                 self.reloj_estado,
                 self.reloj_lista,
                 self.reloj_detalle,
@@ -1182,6 +1214,7 @@ class EpaScanner:
         self.product_panel.visible = False
         self._open_sheet(self.reloj_panel)
         self._run(self._reloj_estado_async)
+        self._run(self._reloj_conocidos_async)
 
     async def _reloj_estado_async(self) -> None:
         """Pregunta al telefono si el Bluetooth esta encendido."""
@@ -1227,6 +1260,109 @@ class EpaScanner:
                 self.reloj_estado.color = MUTED
         self.page.update()
 
+    @staticmethod
+    def _normalizar_mac(texto: str) -> str:
+        """'aabbccddeeff' o 'AA-BB-...' -> 'AA:BB:CC:DD:EE:FF'; si no, ''."""
+        limpio = "".join(
+            c for c in str(texto or "") if c not in ":- .\t"
+        ).upper()
+        if len(limpio) != 12:
+            return ""
+        if any(c not in "0123456789ABCDEF" for c in limpio):
+            return ""
+        return ":".join(limpio[i : i + 2] for i in range(0, 12, 2))
+
+    def _reloj_conectar_dir(self, _e=None) -> None:
+        """Conecta al reloj por la direccion MAC escrita a mano."""
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        mac = self._normalizar_mac(self.reloj_dir.value or "")
+        if not mac:
+            self.reloj_estado.value = (
+                "La dirección debe tener 12 dígitos hexadecimales, por ejemplo "
+                "AA:BB:CC:DD:EE:FF."
+            )
+            self.reloj_estado.color = RED
+            self.page.update()
+            return
+        self.reloj_dir.value = mac
+        self._reloj_conectar({"id": mac, "nombre": "(dirección manual)"})
+
+    async def _reloj_conocidos_async(self) -> None:
+        """Lista los dispositivos Bluetooth que el telefono ya conoce."""
+        view = self.reloj_view
+        if view is None:
+            return
+        try:
+            res = await view.dispositivos()
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if view is not self.reloj_view:
+            return
+        self.reloj_conocidos.controls = []
+        if not res.get("ok"):
+            if res.get("sin_permiso"):
+                self.reloj_conocidos.controls = [
+                    ft.Text(
+                        "Aún sin permiso de Bluetooth: pulsa «Buscar por "
+                        "Bluetooth» y acepta el permiso.",
+                        size=10,
+                        color=MUTED,
+                    )
+                ]
+            self.page.update()
+            return
+        devs = [
+            d
+            for d in (res.get("dispositivos") or [])
+            if isinstance(d, dict) and str(d.get("direccion") or "")
+        ]
+        if not devs:
+            self.page.update()
+            return
+        self.reloj_conocidos.controls.append(
+            ft.Text(
+                "Dispositivos que ya conoce el teléfono (toca para conectar; "
+                "con Duofit Pro cerrada):",
+                size=10,
+                color=MUTED,
+            )
+        )
+        for d in devs[:10]:
+            addr = str(d.get("direccion") or "")
+            nombre = str(d.get("nombre") or "").strip() or "(sin nombre)"
+            etiquetas = []
+            if d.get("conectado"):
+                etiquetas.append("conectado")
+            if d.get("emparejado"):
+                etiquetas.append("emparejado")
+            extra = f" · {' / '.join(etiquetas)}" if etiquetas else ""
+            self.reloj_conocidos.controls.append(
+                ft.Container(
+                    bgcolor=BG,
+                    border_radius=10,
+                    content=ft.ListTile(
+                        dense=True,
+                        leading=ft.Icon(ft.Icons.LINK, size=18, color=ACCENT),
+                        title=ft.Text(nombre, size=12),
+                        subtitle=ft.Text(
+                            f"{addr}{extra}", size=10, color=MUTED
+                        ),
+                        on_click=lambda _e, a=addr, n=nombre: (
+                            self._reloj_conectar_dir_a(a, n)
+                        ),
+                    ),
+                )
+            )
+        self.page.update()
+
+    def _reloj_conectar_dir_a(self, direccion: str, nombre: str) -> None:
+        """Toca un dispositivo conocido: rellena la MAC y conecta."""
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self.reloj_dir.value = direccion
+        self._reloj_conectar({"id": direccion, "nombre": nombre})
+
     def _reloj_detener(self) -> None:
         """Apaga la prueba de botones al cerrar el panel."""
         if not self._reloj_teclas_on:
@@ -1257,20 +1393,23 @@ class EpaScanner:
         self._reloj_ocupado = True
         self.reloj_btn_buscar.disabled = True
         self.reloj_btn_escuchar.disabled = True
-        self.reloj_estado.value = "Buscando dispositivos Bluetooth (8 s)…"
+        self.reloj_btn_dir.disabled = True
+        self.reloj_estado.value = "Buscando dispositivos Bluetooth (12 s)…"
         self.reloj_estado.color = MUTED
         self.reloj_lista.controls = []
         self.reloj_detalle.value = ""
         self.reloj_escucha.value = ""
         self.page.update()
         try:
-            res = await view.escanear(8)
+            res = await view.escanear(12)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
         self._reloj_ocupado = False
         if view is not self.reloj_view:
             return
         self.reloj_btn_buscar.disabled = False
+        self.reloj_btn_dir.disabled = False
+        self._run(self._reloj_conocidos_async)
         if not res.get("ok"):
             self.reloj_estado.value = (
                 f"No se pudo escanear: {res.get('error') or 'error'}"
@@ -1282,8 +1421,9 @@ class EpaScanner:
         total = int(res.get("total") or len(devices))
         if not devices:
             self.reloj_estado.value = (
-                "No apareció ningún dispositivo. Acerca el reloj, enciéndelo "
-                "y abre su app para que se anuncie."
+                "No apareció ningún dispositivo. Cierra Duofit Pro (fuerza "
+                "su cierre) y reintenta; si sigue igual, conecta por su "
+                "dirección MAC."
             )
             self.reloj_estado.color = RED
             self.page.update()
@@ -1346,6 +1486,7 @@ class EpaScanner:
         self.reloj_btn_buscar.disabled = True
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_dir.disabled = True
         self.reloj_estado.value = (
             f"Conectando a {nombre} y leyendo sus servicios…"
         )
@@ -1362,12 +1503,14 @@ class EpaScanner:
             return
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_dir.disabled = False
         if not res.get("ok"):
             self.reloj_btn_escuchar.disabled = True
             self.reloj_estado.value = (
                 f"No se pudo conectar: {res.get('error') or 'error'}.\n"
-                "Si la app del reloj está abierta o conectada, ciérrala (o "
-                "quítala de recientes) y vuelve a tocar el reloj."
+                "Si Duofit Pro está abierta o el reloj conectado a ella, "
+                "ciérrala a la fuerza (Ajustes → Apps → Forzar detención) y "
+                "reintenta; también puedes probar con la dirección MAC."
             )
             self.reloj_estado.color = RED
             self.page.update()

@@ -65,15 +65,23 @@ El botón ⌚ de la cabecera (solo en el APK) abre el panel *Reloj Bluetooth*,
 un diagnóstico local (sin internet) para averiguar cómo se conecta el reloj al
 teléfono y si sus botones se pueden usar desde la app:
 
-- **Buscar por Bluetooth**: escanea durante 8 s y lista los dispositivos BLE
-  cercanos con su identificador, señal (dBm), servicios anunciados y datos de
-  fabricante. Conviene abrir un momento la app del reloj para que el reloj se
-  anuncie.
-- **Tocar un dispositivo**: se conecta, lee sus servicios y características
-  GATT (UUID y propiedades: `read`, `write`, `notify`…) y los datos estándar
-  legibles (nombre, modelo, firmware, fabricante, batería). El reloj solo
-  admite un cliente Bluetooth a la vez, así que hay que cerrar (o forzar el
-  cierre de) la app del fabricante antes de conectarse.
+- **Buscar por Bluetooth**: escanea 12 s en modo de baja latencia y lista los
+  dispositivos BLE cercanos con su identificador, señal (dBm), servicios
+  anunciados y datos de fabricante. Hay que **cerrar Duofit Pro** (mejor
+  forzando su cierre en Ajustes → Apps) antes de buscar: mientras el reloj está
+  conectado a su app deja de anunciarse por Bluetooth y ningún escáner lo ve.
+  Si aun así no aparece, hay que poner el reloj en modo emparejamiento
+  (desvincular/restablecer) para que vuelva a anunciarse.
+- **Tocar un dispositivo** (o **Conectar por dirección**): se conecta, lee sus
+  servicios y características GATT (UUID y propiedades: `read`, `write`,
+  `notify`…) y los datos estándar legibles (nombre, modelo, firmware,
+  fabricante, batería). El reloj solo admite un cliente Bluetooth a la vez.
+  El campo de dirección MAC acepta `AA:BB:CC:DD:EE:FF`, `AA-BB-…` o 12 dígitos
+  seguidos, y sirve para conectar aunque el reloj no se anuncie en el escaneo.
+- **Dispositivos que ya conoce el teléfono**: el plugin Java lista los equipos
+  emparejados en Ajustes y los que tienen una conexión GATT activa (por
+  ejemplo, el reloj mientras lo usa Duofit Pro); al tocarlos se rellena su
+  dirección y se conecta. Así se obtiene la MAC aunque el reloj no se anuncie.
 - **Escuchar 15 s**: se vuelve a conectar, se suscribe a todas las
   características con notificación/indicación y muestra en hexadecimal y texto
   lo que el reloj envíe durante esos 15 s.
@@ -241,8 +249,9 @@ ventana ni usar el teléfono.
 - **universal_ble 3.1.0**: Bluetooth LE (escaneo, GATT, notificaciones) para el
   diagnóstico del reloj. Fijado en 3.1.0 porque 3.1.1+ arrastra `bluez 0.9` →
   `dbus 0.8`, incompatible con el `battery_plus` de Flet 1.1.4 (`dbus 0.7`).
-  El plugin Java propio (`EpaRelojPlugin`) abre una `MediaSession` en pausa para
-  oír las teclas multimedia de los botones.
+  El plugin Java propio (`EpaRelojPlugin`) abre una `MediaSession` en pausa
+  para oír las teclas multimedia de los botones y lista los dispositivos
+  Bluetooth emparejados o con conexión GATT activa en el teléfono.
 
 ## Notas de uso responsable
 

@@ -1,4 +1,4 @@
-"""Camara con lector de codigos de barras nativo (ML Kit) para Flet.
+"""Camara con ML Kit y diagnostico Bluetooth del reloj para Flet.
 
 El control `ScanView` dibuja la vista previa de la camara y avisa por
 `on_detect` cada vez que el telefono reconoce un codigo. El evento entrega un
@@ -7,6 +7,10 @@ JSON con el texto leido y el formato:
     {"code": "7591234567890", "format": "ean13"}
 
 La deteccion ocurre en el dispositivo: no se envia ninguna imagen a internet.
+
+`RelojView` no dibuja nada: expone al panel Python el Bluetooth del telefono
+(escanear, conectar por direccion, leer GATT, escuchar notificaciones) y la
+sesion multimedia que oye los botones del reloj.
 """
 
 from typing import Optional
@@ -77,12 +81,16 @@ class RelojView(ft.LayoutControl):
         """Estado del Bluetooth: encendido, apagado, sin permiso..."""
         return self._dict(await self._invoke_method(method_name="estado"))
 
-    async def escanear(self, segundos: int = 8) -> dict:
+    async def escanear(self, segundos: int = 12) -> dict:
         """Busca dispositivos BLE cercanos y devuelve sus anuncios."""
         res = await self._invoke_method(
             method_name="escanear", arguments={"segundos": int(segundos)}
         )
         return self._dict(res)
+
+    async def dispositivos(self) -> dict:
+        """Dispositivos que el telefono ya conoce (emparejados o conectados)."""
+        return self._dict(await self._invoke_method(method_name="dispositivos"))
 
     async def conectar(self, device_id: str) -> dict:
         """Conecta, lee servicios GATT y datos estandar; luego desconecta."""

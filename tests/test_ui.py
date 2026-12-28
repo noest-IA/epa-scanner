@@ -170,17 +170,39 @@ class FakeReloj(ft.Column):
             "error": "",
         }
         self.teclas_res = {"ok": True, "estado": "ok"}
+        self.dispositivos_res = {
+            "ok": True,
+            "dispositivos": [
+                {
+                    "direccion": "AA:BB:CC:DD:EE:FF",
+                    "nombre": "PRO 11 ULTRA 3 SET",
+                    "emparejado": True,
+                    "conectado": True,
+                },
+                {
+                    "direccion": "12:34:56:78:9A:BC",
+                    "nombre": "Audífonos",
+                    "emparejado": True,
+                    "conectado": False,
+                },
+            ],
+        }
         self.escaneos: list[int] = []
         self.conectados: list[str] = []
         self.escuchas: list[tuple[str, int]] = []
         self.teclas_llamadas: list[bool] = []
+        self.vinculados: int = 0
 
     async def estado(self) -> dict:
         return dict(self.estado_res)
 
-    async def escanear(self, segundos: int = 8) -> dict:
+    async def escanear(self, segundos: int = 12) -> dict:
         self.escaneos.append(segundos)
         return dict(self.escanear_res)
+
+    async def dispositivos(self) -> dict:
+        self.vinculados += 1
+        return dict(self.dispositivos_res)
 
     async def conectar(self, device_id: str) -> dict:
         self.conectados.append(device_id)
@@ -577,7 +599,15 @@ def main() -> int:
             view = app3.reloj_view
             app3._reloj_buscar()
             await asyncio.sleep(0.05)
-            check("escaneo pide 8 s", view.escaneos == [8], str(view.escaneos))
+            check("escaneo pide 12 s", view.escaneos == [12], str(view.escaneos))
+            check("consulta los dispositivos conocidos del telefono",
+                  view.vinculados >= 2, str(view.vinculados))
+            check("lista de dispositivos conocidos",
+                  len(app3.reloj_conocidos.controls) == 3
+                  and "AA:BB:CC:DD:EE:FF"
+                  in app3.reloj_conocidos.controls[1].content.subtitle.value
+                  and "conectado" in app3.reloj_conocidos.controls[1].content.subtitle.value,
+                  str(len(app3.reloj_conocidos.controls)))
             check("lista con los dispositivos",
                   len(app3.reloj_lista.controls) == 2,
                   str(len(app3.reloj_lista.controls)))
@@ -712,8 +742,46 @@ def main() -> int:
             app3._reloj_buscar()
             await asyncio.sleep(0.05)
             check("escaneo vacio avisa",
-                  "No apareció ningún dispositivo" in app3.reloj_estado.value,
+                  "No apareció ningún dispositivo" in app3.reloj_estado.value
+                  and "Duofit" in app3.reloj_estado.value,
                   app3.reloj_estado.value)
+            app3._close_sheet()
+
+            # conectar por direccion MAC (a mano o tocando un conocido)
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            vista = app3.reloj_view
+            fila_conocida = app3.reloj_conocidos.controls[1]
+            fila_conocida.content.on_click(None)
+            await asyncio.sleep(0.05)
+            check("tocar un dispositivo conocido rellena la MAC y conecta",
+                  app3.reloj_dir.value == "AA:BB:CC:DD:EE:FF"
+                  and vista.conectados == ["AA:BB:CC:DD:EE:FF"]
+                  and "Servicios GATT: 2" in app3.reloj_detalle.value,
+                  f"{app3.reloj_dir.value} {vista.conectados}")
+            app3._close_sheet()
+
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            vista = app3.reloj_view
+            app3.reloj_dir.value = "123"
+            app3._reloj_conectar_dir()
+            await asyncio.sleep(0.05)
+            check("MAC invalida avisa en rojo",
+                  "12 dígitos" in app3.reloj_estado.value
+                  and app3.reloj_estado.color == app_module.RED
+                  and vista.conectados == [],
+                  app3.reloj_estado.value)
+            app3.reloj_dir.value = "aabbccddeeff"
+            app3._reloj_conectar_dir()
+            await asyncio.sleep(0.05)
+            check("MAC en minusculas se normaliza y conecta",
+                  app3.reloj_dir.value == "AA:BB:CC:DD:EE:FF"
+                  and vista.conectados == ["AA:BB:CC:DD:EE:FF"]
+                  and "(dirección manual)" in app3.reloj_detalle.value,
+                  f"{app3.reloj_dir.value} {vista.conectados}")
+            check("escuchar habilitado tras conectar por MAC",
+                  not app3.reloj_btn_escuchar.disabled)
             app3._close_sheet()
 
         loop.run_until_complete(run_reloj())
