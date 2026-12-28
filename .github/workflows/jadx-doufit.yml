@@ -31,7 +31,7 @@ jobs:
       - name: Ejecutar JADX
         run: |
           mkdir -p ${{ github.workspace }}/jadx-out
-          /tmp/jadx/bin/jadx -d ${{ github.workspace }}/jadx-out -j /tmp/scan/app.apk
+          /tmp/jadx/bin/jadx -d ${{ github.workspace }}/jadx-out /tmp/scan/app.apk
       - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
