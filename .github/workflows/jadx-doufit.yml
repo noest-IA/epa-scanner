@@ -30,11 +30,11 @@ jobs:
           unzip -q /tmp/jadx.zip -d /tmp/jadx
       - name: Ejecutar JADX
         run: |
-          mkdir -p /tmp/jadx-out
-          /tmp/jadx/bin/jadx -d /tmp/jadx-out -j /tmp/scan/app.apk
+          mkdir -p ${{ github.workspace }}/jadx-out
+          /tmp/jadx/bin/jadx -d ${{ github.workspace }}/jadx-out -j /tmp/scan/app.apk
       - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
           name: jadx-doufit-src
-          path: /tmp/jadx-out
+          path: jadx-out
           retention-days: 1
