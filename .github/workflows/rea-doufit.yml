@@ -146,6 +146,7 @@ jobs:
           unzip -q "${RUNNER_TEMP}/jadx.zip" -d "${RUNNER_TEMP}/jadx"
           JADX="${RUNNER_TEMP}/jadx/bin/jadx"
           mkdir -p "${REPORT_DIR}/jadx-src"
+          echo "com.lianhezhuli.doufitpro.BleConstants" >> "${REPORT_DIR}/classes.txt"
           while IFS= read -r cls; do
             [ -z "$cls" ] && continue
             name="${cls//\//_}.java"
