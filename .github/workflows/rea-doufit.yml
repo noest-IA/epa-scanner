@@ -28,8 +28,8 @@ jobs:
     env:
       REA_JADX_OPERATION_TIMEOUT_MS: "600000"
       REA_JADX_HEAP_MIB: "4096"
-      APK_PATH: ${{ runner.temp }}/target/DoufitPro.apk
-      REPORT_DIR: ${{ runner.temp }}/rea-report
+      APK_PATH: /tmp/rea-doufit/target/DoufitPro.apk
+      REPORT_DIR: /tmp/rea-doufit/report
     steps:
       - name: Preparar directorio de reporte
         run: |
@@ -213,6 +213,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rea-doufit-report
-          path: ${{ runner.temp }}/rea-report
+          path: /tmp/rea-doufit/report
           if-no-files-found: warn
           retention-days: 1
