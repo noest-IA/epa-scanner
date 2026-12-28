@@ -87,8 +87,14 @@ teléfono y si sus botones se pueden usar desde la app:
   lo que el reloj envíe durante esos 15 s.
 - **Probar botones**: abre una sesión multimedia de Android y anota las teclas
   multimedia (`PLAY_PAUSE`, `NEXT`, `PREVIOUS`, …) que lleguen al pulsar los
-  botones del reloj. Si no aparece ninguna, el reloj no las reenvía como teclas
-  del sistema.
+  botones del reloj. Pausa antes cualquier música que esté sonando en el
+  teléfono. Si no aparece ninguna, el reloj no las reenvía como teclas del
+  sistema.
+
+Los avances y errores del panel aparecen justo debajo de los botones, para no
+quedar ocultos tras la lista del GATT. La vista que habla con el Bluetooth se
+monta en el overlay de la página (fuera del panel emergente), así que abrir,
+cerrar y reabrir el panel no rompe sus llamadas ni la escucha de botones.
 
 Las lecturas largas (GATT y paquetes) se pueden seleccionar y copiar para
 compartirlas.
@@ -233,8 +239,8 @@ deduplicación por SKU.
 `test_ui` construye todos los controles de Flet (que validan tipos al crearse) y
 ejercita cámara (con un doble de prueba), dictado, panel de resultado, panel
 *Vincular*, buscador de productos, diagnóstico del reloj (escaneo, GATT,
-escucha y botones, con un doble del control nativo) e historial, sin abrir
-ventana ni usar el teléfono.
+escucha y botones, con un doble del control nativo y una prueba de las llamadas
+por la sesión de la página) e historial, sin abrir ventana ni usar el teléfono.
 
 ## Compatibilidad
 

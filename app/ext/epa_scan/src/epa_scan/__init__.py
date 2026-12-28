@@ -60,6 +60,10 @@ class RelojView(ft.LayoutControl):
     No dibuja nada: es el puente hacia el Bluetooth del telefono y hacia la
     MediaSession que escucha las teclas multimedia. Todos los metodos
     devuelven un dict con ``ok`` y, si falla, ``error``.
+
+    Si se pasa ``page`` se invoca por la sesion de la pagina directamente
+    (``page.session.invoke_method``), sin depender de que el control resuelva
+    su ancestro ``page`` (los controles dentro de un dialogo pueden perderlo).
     """
 
     on_tecla: Optional[ft.ControlEventHandler["RelojView"]] = None
@@ -77,39 +81,55 @@ class RelojView(ft.LayoutControl):
                 return data
         return {"ok": False, "error": "sin respuesta del teléfono"}
 
-    async def estado(self) -> dict:
+    async def _llamar(self, method_name: str, arguments=None, page=None):
+        if page is not None:
+            return await page.session.invoke_method(
+                self._i, method_name, arguments
+            )
+        return await self._invoke_method(
+            method_name=method_name, arguments=arguments
+        )
+
+    async def estado(self, page=None) -> dict:
         """Estado del Bluetooth: encendido, apagado, sin permiso..."""
-        return self._dict(await self._invoke_method(method_name="estado"))
+        return self._dict(await self._llamar("estado", page=page))
 
-    async def escanear(self, segundos: int = 12) -> dict:
+    async def escanear(self, segundos: int = 12, page=None) -> dict:
         """Busca dispositivos BLE cercanos y devuelve sus anuncios."""
-        res = await self._invoke_method(
-            method_name="escanear", arguments={"segundos": int(segundos)}
+        res = await self._llamar(
+            "escanear", {"segundos": int(segundos)}, page=page
         )
         return self._dict(res)
 
-    async def dispositivos(self) -> dict:
+    async def dispositivos(self, page=None) -> dict:
         """Dispositivos que el telefono ya conoce (emparejados o conectados)."""
-        return self._dict(await self._invoke_method(method_name="dispositivos"))
+        return self._dict(await self._llamar("dispositivos", page=page))
 
-    async def conectar(self, device_id: str) -> dict:
+    async def conectar(self, device_id: str, page=None) -> dict:
         """Conecta, lee servicios GATT y datos estandar; luego desconecta."""
-        res = await self._invoke_method(
-            method_name="conectar", arguments={"id": str(device_id)}
+        res = await self._llamar(
+            "conectar", {"id": str(device_id)}, page=page
         )
         return self._dict(res)
 
-    async def escuchar(self, device_id: str, segundos: int = 15) -> dict:
+    async def escuchar(
+        self, device_id: str, segundos: int = 15, page=None
+    ) -> dict:
         """Se suscribe a las notificaciones del reloj y anota lo que llegue."""
-        res = await self._invoke_method(
-            method_name="escuchar",
-            arguments={"id": str(device_id), "segundos": int(segundos)},
+        res = await self._llamar(
+            "escuchar",
+            {"id": str(device_id), "segundos": int(segundos)},
+            page=page,
         )
         return self._dict(res)
 
-    async def teclas(self, activar: bool = True) -> dict:
+    async def teclas(self, activar: bool = True, page=None) -> dict:
         """Abre/cierra la sesion multimedia que oye los botones del reloj."""
-        res = await self._invoke_method(
-            method_name="teclas", arguments={"activar": bool(activar)}
+        res = await self._llamar(
+            "teclas", {"activar": bool(activar)}, page=page
         )
         return self._dict(res)
+
+    async def detener(self, page=None) -> dict:
+        """Corta escaneo, conexion y prueba de botones en curso."""
+        return self._dict(await self._llamar("detener", page=page))

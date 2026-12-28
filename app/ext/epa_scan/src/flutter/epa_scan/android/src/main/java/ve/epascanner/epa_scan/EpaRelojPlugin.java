@@ -167,6 +167,9 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
             throw new IllegalStateException("sin contexto");
         }
         final MediaSession nueva = new MediaSession(contexto, "EscanerEPA");
+        nueva.setFlags(
+                MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+                        | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         nueva.setCallback(new MediaSession.Callback() {
             @Override
             public boolean onMediaButtonEvent(@NonNull Intent intent) {
@@ -174,8 +177,10 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
                 if (evento == null) {
                     return false;
                 }
-                // Solo la pulsacion: evita duplicar cada tecla con su soltado.
-                if (evento.getAction() == KeyEvent.ACTION_DOWN) {
+                // Solo la pulsacion inicial: evita duplicar cada tecla con su
+                // soltado o con la repeticion de una pulsacion larga.
+                if (evento.getAction() == KeyEvent.ACTION_DOWN
+                        && evento.getRepeatCount() == 0) {
                     avisar(evento.getKeyCode());
                 }
                 return true;

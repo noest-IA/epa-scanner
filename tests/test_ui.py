@@ -41,6 +41,7 @@ class FakePage:
         self.bgcolor = None
         self.services: list = []
         self.controls: list = []
+        self.overlay: list = []
         self.dialogs: list = []
         self.updates = 0
 
@@ -192,29 +193,52 @@ class FakeReloj(ft.Column):
         self.escuchas: list[tuple[str, int]] = []
         self.teclas_llamadas: list[bool] = []
         self.vinculados: int = 0
+        self.detenidos: int = 0
+        self.teclas_activas: bool = False
+        self.paginas: list = []
 
-    async def estado(self) -> dict:
+    def _pagina(self, page) -> None:
+        self.paginas.append(page)
+
+    async def estado(self, page=None) -> dict:
+        self._pagina(page)
         return dict(self.estado_res)
 
-    async def escanear(self, segundos: int = 12) -> dict:
+    async def escanear(self, segundos: int = 12, page=None) -> dict:
+        self._pagina(page)
         self.escaneos.append(segundos)
         return dict(self.escanear_res)
 
-    async def dispositivos(self) -> dict:
+    async def dispositivos(self, page=None) -> dict:
+        self._pagina(page)
         self.vinculados += 1
         return dict(self.dispositivos_res)
 
-    async def conectar(self, device_id: str) -> dict:
+    async def conectar(self, device_id: str, page=None) -> dict:
+        self._pagina(page)
         self.conectados.append(device_id)
         return dict(self.conectar_res)
 
-    async def escuchar(self, device_id: str, segundos: int = 15) -> dict:
+    async def escuchar(
+        self, device_id: str, segundos: int = 15, page=None
+    ) -> dict:
+        self._pagina(page)
         self.escuchas.append((device_id, segundos))
         return dict(self.escuchar_res)
 
-    async def teclas(self, activar: bool = True) -> dict:
+    async def teclas(self, activar: bool = True, page=None) -> dict:
+        self._pagina(page)
         self.teclas_llamadas.append(activar)
+        self.teclas_activas = activar
         return dict(self.teclas_res)
+
+    async def detener(self, page=None) -> dict:
+        self._pagina(page)
+        self.detenidos += 1
+        if self.teclas_activas:
+            self.teclas_llamadas.append(False)
+            self.teclas_activas = False
+        return {"ok": True}
 
 
 class SttRoto:
@@ -581,15 +605,22 @@ def main() -> int:
         app3 = app_module.EpaScanner(page3)
         app3.build()
         check("boton del reloj visible con la extension", app3.reloj_button.visible)
-        check("vista del reloj se crea al abrir el panel", app3.reloj_view is None)
+        check("vista del reloj creada y montada en el overlay",
+              isinstance(app3.reloj_view, FakeReloj)
+              and app3.reloj_view in page3.overlay)
 
         async def run_reloj() -> None:
             app3._open_reloj()
             await asyncio.sleep(0.05)
             check("panel del reloj abierto",
                   app3.reloj_panel.visible and len(page3.dialogs) == 1)
-            check("vista del reloj montada en el panel",
-                  isinstance(app3.reloj_view, FakeReloj))
+            check("vista del reloj reutilizada y fuera del panel",
+                  isinstance(app3.reloj_view, FakeReloj)
+                  and app3.reloj_view is not None
+                  and app3.reloj_view not in app3.reloj_panel.content.controls)
+            check("llamadas del reloj pasan la pagina",
+                  bool(app3.reloj_view.paginas)
+                  and all(p is page3 for p in app3.reloj_view.paginas))
             check("estado de Bluetooth encendido",
                   "Bluetooth encendido" in app3.reloj_estado.value,
                   app3.reloj_estado.value)
@@ -691,6 +722,9 @@ def main() -> int:
             app3._open_reloj()
             await asyncio.sleep(0.05)
             vista = app3.reloj_view
+            check("reabrir reutiliza la misma vista del reloj", vista is view)
+            escanear_ok = vista.escanear_res
+            conectar_ok = vista.conectar_res
             vista.escanear_res = {"ok": False, "error": "permiso denegado"}
             app3._reloj_buscar()
             await asyncio.sleep(0.05)
@@ -711,11 +745,15 @@ def main() -> int:
                   app3.reloj_estado.value)
             check("error de conexion deshabilita escuchar",
                   app3.reloj_btn_escuchar.disabled)
-            check("vista usada en la conexion", vista2.conectados == ["AA:BB:CC:DD:EE:FF"])
+            check("vista usada en la conexion",
+                  vista2.conectados[-1] == "AA:BB:CC:DD:EE:FF")
             app3._close_sheet()
+            vista.escanear_res = escanear_ok
+            vista.conectar_res = conectar_ok
 
             # sin Bluetooth encendido lo avisa al abrir
-            FakeReloj.estado_inicial = {
+            estado_ok = vista.estado_res
+            vista.estado_res = {
                 "ok": True,
                 "ble": "poweredOff",
                 "plataforma": "android",
@@ -728,11 +766,7 @@ def main() -> int:
             check("bluetooth apagado en rojo",
                   app3.reloj_estado.color == app_module.RED)
             app3._close_sheet()
-            FakeReloj.estado_inicial = {
-                "ok": True,
-                "ble": "poweredOn",
-                "plataforma": "android",
-            }
+            vista.estado_res = estado_ok
 
             # escaneo sin resultados
             app3._open_reloj()
@@ -746,6 +780,7 @@ def main() -> int:
                   and "Duofit" in app3.reloj_estado.value,
                   app3.reloj_estado.value)
             app3._close_sheet()
+            vista.escanear_res = escanear_ok
 
             # conectar por direccion MAC (a mano o tocando un conocido)
             app3._open_reloj()
@@ -756,7 +791,7 @@ def main() -> int:
             await asyncio.sleep(0.05)
             check("tocar un dispositivo conocido rellena la MAC y conecta",
                   app3.reloj_dir.value == "AA:BB:CC:DD:EE:FF"
-                  and vista.conectados == ["AA:BB:CC:DD:EE:FF"]
+                  and vista.conectados[-1] == "AA:BB:CC:DD:EE:FF"
                   and "Servicios GATT: 2" in app3.reloj_detalle.value,
                   f"{app3.reloj_dir.value} {vista.conectados}")
             app3._close_sheet()
@@ -764,25 +799,88 @@ def main() -> int:
             app3._open_reloj()
             await asyncio.sleep(0.05)
             vista = app3.reloj_view
+            conectados_antes = len(vista.conectados)
             app3.reloj_dir.value = "123"
             app3._reloj_conectar_dir()
             await asyncio.sleep(0.05)
             check("MAC invalida avisa en rojo",
                   "12 dígitos" in app3.reloj_estado.value
                   and app3.reloj_estado.color == app_module.RED
-                  and vista.conectados == [],
+                  and len(vista.conectados) == conectados_antes,
                   app3.reloj_estado.value)
             app3.reloj_dir.value = "aabbccddeeff"
             app3._reloj_conectar_dir()
             await asyncio.sleep(0.05)
             check("MAC en minusculas se normaliza y conecta",
                   app3.reloj_dir.value == "AA:BB:CC:DD:EE:FF"
-                  and vista.conectados == ["AA:BB:CC:DD:EE:FF"]
+                  and len(vista.conectados) == conectados_antes + 1
+                  and vista.conectados[-1] == "AA:BB:CC:DD:EE:FF"
                   and "(dirección manual)" in app3.reloj_detalle.value,
                   f"{app3.reloj_dir.value} {vista.conectados}")
             check("escuchar habilitado tras conectar por MAC",
                   not app3.reloj_btn_escuchar.disabled)
             app3._close_sheet()
+
+            # El control real llama por la sesion de la pagina: funciona
+            # aunque el control no tenga cadena de padres (causa del error
+            # "Control must be added to the page first" en v1.6.1).
+            ext_src = str(ROOT / "app" / "ext" / "epa_scan" / "src")
+            if ext_src not in sys.path:
+                sys.path.insert(0, ext_src)
+            try:
+                from epa_scan import RelojView as RealRelojView
+
+                class SesionFalsa:
+                    def __init__(self) -> None:
+                        self.llamadas: list = []
+
+                    async def invoke_method(
+                        self, control_id, method_name, args=None, timeout=None
+                    ):
+                        self.llamadas.append((control_id, method_name, args))
+                        if method_name == "estado":
+                            return json.dumps(
+                                {"ok": True, "ble": "poweredOn",
+                                 "plataforma": "android"}
+                            )
+                        if method_name == "escanear":
+                            return json.dumps(
+                                {"ok": True, "dispositivos": [], "total": 0}
+                            )
+                        return json.dumps({"ok": True})
+
+                class PaginaFalsa:
+                    def __init__(self) -> None:
+                        self.session = SesionFalsa()
+
+                real = RealRelojView()
+                pag = PaginaFalsa()
+                check("reloj real: estado por la sesion",
+                      (await real.estado(pag)).get("ble") == "poweredOn")
+                await real.escanear(12, pag)
+                await real.dispositivos(pag)
+                await real.conectar("AA:BB:CC:DD:EE:FF", pag)
+                await real.escuchar("AA:BB:CC:DD:EE:FF", 15, pag)
+                await real.teclas(True, pag)
+                await real.detener(pag)
+                nombres = [m for _, m, _ in pag.session.llamadas]
+                check("reloj real: metodos por sesion",
+                      nombres == ["estado", "escanear", "dispositivos",
+                                  "conectar", "escuchar", "teclas", "detener"],
+                      str(nombres))
+                check("reloj real: argumentos completos",
+                      pag.session.llamadas[1][2] == {"segundos": 12}
+                      and pag.session.llamadas[3][2]
+                      == {"id": "AA:BB:CC:DD:EE:FF"}
+                      and pag.session.llamadas[4][2]
+                      == {"id": "AA:BB:CC:DD:EE:FF", "segundos": 15}
+                      and pag.session.llamadas[5][2] == {"activar": True},
+                      str(pag.session.llamadas))
+                check("reloj real: mismo id de control",
+                      all(cid == real._i
+                          for cid, _, _ in pag.session.llamadas))
+            except Exception as exc:  # noqa: BLE001
+                check(f"reloj real invocable: {exc}", False)
 
         loop.run_until_complete(run_reloj())
 

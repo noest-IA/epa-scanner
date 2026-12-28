@@ -245,8 +245,10 @@ class EpaScanner:
         self.product_list = ft.Column(spacing=4)
 
         # --- panel "reloj": diagnostico Bluetooth (ver con que habla) ----- #
-        # La vista nace al abrir el panel (cada apertura usa una nueva) porque
-        # Flet no deja reutilizar un control que ya estuvo montado en otro sitio.
+        # La vista nace una vez en build() y se monta en el overlay de la
+        # pagina (fuera del BottomSheet): asi su cadena de padres siempre llega
+        # a la pagina y los eventos "tecla" no la pierden ("Control must be
+        # added to the page first") al abrir/cerrar el panel.
         self.reloj_view: ft.Control | None = None
         self.reloj_panel = ft.Container(visible=False)
         self.reloj_estado = ft.Text(
@@ -296,6 +298,8 @@ class EpaScanner:
         self._reloj_ocupado = False
         self._reloj_teclas_on = False
         self._reloj_teclas_log: list[str] = []
+        self._reloj_gen = 0
+        self._reloj_abierto = False
         self.reloj_button = ft.IconButton(
             ft.Icons.WATCH,
             tooltip="Reloj Bluetooth (diagnóstico)",
@@ -329,6 +333,17 @@ class EpaScanner:
         except Exception:  # noqa: BLE001 - nunca debe tumbar la pantalla
             log.exception("No se pudo crear el diagnóstico del reloj")
             return None
+
+    def _montar_reloj(self, vista) -> None:
+        """Cuelga la vista del overlay de la pagina (raiz, sin BottomSheet)."""
+        overlay = getattr(self.page, "overlay", None)
+        if overlay is None:
+            return
+        try:
+            if vista not in overlay:
+                overlay.append(vista)
+        except Exception:  # noqa: BLE001 - nunca debe tumbar la pantalla
+            log.exception("No se pudo montar el diagnóstico del reloj")
 
     def _preview_placeholder(self) -> ft.Control:
         return ft.Container(
@@ -410,6 +425,10 @@ class EpaScanner:
         self.data_view = self._build_data_view()
 
         self.root = ft.Container(expand=True, content=self.main_view)
+
+        self.reloj_view = self._make_reloj()
+        if self.reloj_view is not None:
+            self._montar_reloj(self.reloj_view)
 
         page.add(ft.SafeArea(expand=True, content=self.root))
 
@@ -1129,7 +1148,14 @@ class EpaScanner:
         """Abre el diagnostico del reloj Bluetooth (solo en el APK)."""
         if not self._reloj_disponible():
             return
-        self.reloj_view = self._make_reloj()
+        if self.reloj_view is None:
+            self.reloj_view = self._make_reloj()
+            if self.reloj_view is not None:
+                self._montar_reloj(self.reloj_view)
+        if self.reloj_view is None:
+            return
+        self._reloj_gen += 1
+        self._reloj_abierto = True
         self._reloj_id = ""
         self._reloj_ocupado = False
         self._reloj_teclas_on = False
@@ -1141,11 +1167,14 @@ class EpaScanner:
         self.reloj_lista.controls = []
         self.reloj_detalle.value = ""
         self.reloj_escucha.value = ""
+        self.reloj_escucha.color = MUTED
         self.reloj_teclas.value = ""
+        self.reloj_teclas.color = MUTED
         self.reloj_dir.value = ""
         self.reloj_conocidos.controls = []
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_escuchar.content = "Escuchar 15 s"
         self.reloj_btn_teclas.disabled = False
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_teclas.content = "Probar botones"
@@ -1177,7 +1206,7 @@ class EpaScanner:
                     "dispositivo conocido del teléfono.\n"
                     "3) «Escuchar 15 s» recibe lo que el reloj notifique. "
                     "«Probar botones» mira si sus botones llegan al teléfono "
-                    "como teclas multimedia.",
+                    "como teclas multimedia (pausa antes cualquier música).",
                     size=11,
                     color=MUTED,
                 ),
@@ -1186,6 +1215,11 @@ class EpaScanner:
                     [self.reloj_btn_escuchar, self.reloj_btn_teclas],
                     spacing=8,
                 ),
+                self.reloj_estado,
+                self.reloj_lista,
+                self.reloj_escucha,
+                self.reloj_teclas,
+                self.reloj_detalle,
                 ft.Text(
                     "¿No aparece en la búsqueda? Conecta por dirección "
                     "(Duofit Pro cerrada):",
@@ -1198,12 +1232,6 @@ class EpaScanner:
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 self.reloj_conocidos,
-                self.reloj_estado,
-                self.reloj_lista,
-                self.reloj_detalle,
-                self.reloj_escucha,
-                self.reloj_teclas,
-                self.reloj_view,
             ],
             spacing=8,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
@@ -1221,11 +1249,12 @@ class EpaScanner:
         view = self.reloj_view
         if view is None:
             return
+        gen = self._reloj_gen
         try:
-            res = await view.estado()
+            res = await view.estado(self.page)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
-        if view is not self.reloj_view:
+        if gen != self._reloj_gen or view is not self.reloj_view:
             return
         if not res.get("ok"):
             self.reloj_estado.value = (
@@ -1293,11 +1322,12 @@ class EpaScanner:
         view = self.reloj_view
         if view is None:
             return
+        gen = self._reloj_gen
         try:
-            res = await view.dispositivos()
+            res = await view.dispositivos(self.page)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
-        if view is not self.reloj_view:
+        if gen != self._reloj_gen or view is not self.reloj_view:
             return
         self.reloj_conocidos.controls = []
         if not res.get("ok"):
@@ -1364,18 +1394,22 @@ class EpaScanner:
         self._reloj_conectar({"id": direccion, "nombre": nombre})
 
     def _reloj_detener(self) -> None:
-        """Apaga la prueba de botones al cerrar el panel."""
-        if not self._reloj_teclas_on:
+        """Al cerrar el panel corta escaneo, conexion y prueba de botones."""
+        if not self._reloj_abierto and not self._reloj_teclas_on:
             return
+        self._reloj_abierto = False
+        self._reloj_gen += 1
+        self._reloj_ocupado = False
         self._reloj_teclas_on = False
         self.reloj_btn_teclas.content = "Probar botones"
+        self.reloj_btn_escuchar.content = "Escuchar 15 s"
         view = self.reloj_view
         if view is None:
             return
 
         async def _parar() -> None:
             try:
-                await view.teclas(False)
+                await view.detener(self.page)
             except Exception:  # noqa: BLE001 - el panel ya se cerro
                 pass
 
@@ -1390,9 +1424,11 @@ class EpaScanner:
         view = self.reloj_view
         if view is None:
             return
+        gen = self._reloj_gen
         self._reloj_ocupado = True
         self.reloj_btn_buscar.disabled = True
         self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_teclas.disabled = True
         self.reloj_btn_dir.disabled = True
         self.reloj_estado.value = "Buscando dispositivos Bluetooth (12 s)…"
         self.reloj_estado.color = MUTED
@@ -1401,14 +1437,16 @@ class EpaScanner:
         self.reloj_escucha.value = ""
         self.page.update()
         try:
-            res = await view.escanear(12)
+            res = await view.escanear(12, self.page)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
-        self._reloj_ocupado = False
-        if view is not self.reloj_view:
+        if gen != self._reloj_gen or view is not self.reloj_view:
             return
+        self._reloj_ocupado = False
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_dir.disabled = False
+        self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_escuchar.disabled = not bool(self._reloj_id)
         self._run(self._reloj_conocidos_async)
         if not res.get("ok"):
             self.reloj_estado.value = (
@@ -1481,6 +1519,7 @@ class EpaScanner:
         nombre = str(dev.get("nombre") or "").strip() or "(sin nombre)"
         if not pid:
             return
+        gen = self._reloj_gen
         self._reloj_ocupado = True
         self._reloj_id = pid
         self.reloj_btn_buscar.disabled = True
@@ -1493,18 +1532,22 @@ class EpaScanner:
         self.reloj_estado.color = MUTED
         self.reloj_detalle.value = ""
         self.reloj_escucha.value = ""
+        self.reloj_escucha.color = MUTED
+        self.reloj_teclas.value = ""
+        self.reloj_teclas.color = MUTED
         self.page.update()
         try:
-            res = await view.conectar(pid)
+            res = await view.conectar(pid, self.page)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
-        self._reloj_ocupado = False
-        if view is not self.reloj_view:
+        if gen != self._reloj_gen or view is not self.reloj_view:
             return
+        self._reloj_ocupado = False
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_teclas.disabled = False
         self.reloj_btn_dir.disabled = False
         if not res.get("ok"):
+            self._reloj_id = ""
             self.reloj_btn_escuchar.disabled = True
             self.reloj_estado.value = (
                 f"No se pudo conectar: {res.get('error') or 'error'}.\n"
@@ -1561,25 +1604,33 @@ class EpaScanner:
         pid = self._reloj_id
         if view is None or not pid:
             return
+        gen = self._reloj_gen
         self._reloj_ocupado = True
         self.reloj_btn_buscar.disabled = True
+        self.reloj_btn_dir.disabled = True
         self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_escuchar.content = "Escuchando…"
         self.reloj_btn_teclas.disabled = True
         self.reloj_estado.value = (
             "Escuchando 15 s… abre la app del reloj o pulsa sus botones."
         )
         self.reloj_estado.color = MUTED
-        self.reloj_escucha.value = ""
+        self.reloj_escucha.color = MUTED
+        self.reloj_escucha.value = (
+            "Escuchando 15 s… (abre la app del reloj o pulsa sus botones)"
+        )
         self.page.update()
         try:
-            res = await view.escuchar(pid, 15)
+            res = await view.escuchar(pid, 15, self.page)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
-        self._reloj_ocupado = False
-        if view is not self.reloj_view:
+        if gen != self._reloj_gen or view is not self.reloj_view:
             return
+        self._reloj_ocupado = False
         self.reloj_btn_buscar.disabled = False
+        self.reloj_btn_dir.disabled = False
         self.reloj_btn_escuchar.disabled = False
+        self.reloj_btn_escuchar.content = "Escuchar 15 s"
         self.reloj_btn_teclas.disabled = False
         if not res.get("ok"):
             self.reloj_estado.value = (
@@ -1620,13 +1671,25 @@ class EpaScanner:
         view = self.reloj_view
         if view is None:
             return
+        gen = self._reloj_gen
         activar = not self._reloj_teclas_on
+        self._reloj_ocupado = True
+        self.reloj_btn_teclas.disabled = True
+        self.reloj_teclas.color = MUTED
+        self.reloj_teclas.value = (
+            "Activando escucha de botones…"
+            if activar
+            else "Deteniendo prueba…"
+        )
+        self.page.update()
         try:
-            res = await view.teclas(activar)
+            res = await view.teclas(activar, self.page)
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
-        if view is not self.reloj_view:
+        if gen != self._reloj_gen or view is not self.reloj_view:
             return
+        self._reloj_ocupado = False
+        self.reloj_btn_teclas.disabled = False
         if not res.get("ok"):
             self.reloj_teclas.color = RED
             self.reloj_teclas.value = (

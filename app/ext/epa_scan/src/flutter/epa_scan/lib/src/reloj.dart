@@ -34,6 +34,9 @@ class _RelojViewState extends State<RelojView> {
 
   bool _teclasActivas = false;
   String _conectado = "";
+  // Sube con cada "detener": las tareas en espera (escaneo/escucha) lo miran
+  // para salir antes de tiempo y no pisar una operacion nueva.
+  int _generacion = 0;
 
   @override
   void initState() {
@@ -69,15 +72,30 @@ class _RelojViewState extends State<RelojView> {
     return null;
   }
 
-  /// Corta lo que haya quedado a medias al cerrar el panel.
+  /// Corta lo que haya quedado a medias al cerrar el panel: escaneo,
+  /// conexion y sesion de teclas. Las esperas en curso salen solas.
   Future<void> _limpiar() async {
-    if (_teclasActivas) {
-      _teclasActivas = false;
-      try {
-        await _canalTeclas.invokeMethod<String>("parar");
-      } catch (_) {
-        // Sin plugin (escritorio): nada que parar.
+    await _detener();
+  }
+
+  Future<Map<String, dynamic>> _detener() async {
+    _generacion++;
+    try {
+      if (await UniversalBle.isScanning()) {
+        await UniversalBle.stopScan();
       }
+    } catch (_) {
+      // Escritorio o Bluetooth apagado.
+    }
+    try {
+      UniversalBle.onScanResult = null;
+    } catch (_) {
+      // Sin plataforma BLE.
+    }
+    try {
+      UniversalBle.onValueChange = null;
+    } catch (_) {
+      // Sin plataforma BLE.
     }
     if (_conectado.isNotEmpty) {
       final String id = _conectado;
@@ -88,19 +106,26 @@ class _RelojViewState extends State<RelojView> {
         // Ya estaba desconectado.
       }
     }
-    try {
-      if (await UniversalBle.isScanning()) {
-        await UniversalBle.stopScan();
+    if (_teclasActivas) {
+      _teclasActivas = false;
+      try {
+        await _canalTeclas.invokeMethod<String>("parar");
+      } catch (_) {
+        // Sin plugin (escritorio): nada que parar.
       }
-    } catch (_) {
-      // Escritorio o Bluetooth apagado.
     }
-    try {
-      UniversalBle.onScanResult = null;
-      UniversalBle.onValueChange = null;
-    } catch (_) {
-      // Sin plataforma BLE.
+    return <String, dynamic>{"ok": true};
+  }
+
+  /// Espera en trozos de 100 ms y se corta si llega un "detener".
+  Future<bool> _esperar(int segundos, int gen) async {
+    for (int i = 0; i < segundos * 10; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (_generacion != gen) {
+        return false;
+      }
     }
+    return true;
   }
 
   // -- metodos que invoca Python ------------------------------------------ //
@@ -113,7 +138,7 @@ class _RelojViewState extends State<RelojView> {
         res = await _estado();
         break;
       case "escanear":
-        res = await _escanear(_entero(mapa["segundos"], 8, 4, 25));
+        res = await _escanear(_entero(mapa["segundos"], 12, 4, 25));
         break;
       case "conectar":
         res = await _conectar("${mapa["id"] ?? ""}");
@@ -129,6 +154,9 @@ class _RelojViewState extends State<RelojView> {
         break;
       case "dispositivos":
         res = await _dispositivos();
+        break;
+      case "detener":
+        res = await _detener();
         break;
       default:
         res = <String, dynamic>{"ok": false, "error": "metodo desconocido"};
@@ -224,8 +252,17 @@ class _RelojViewState extends State<RelojView> {
   Future<Map<String, dynamic>> _escanear(int segundos) async {
     final Map<String, Map<String, dynamic>> vistos =
         <String, Map<String, dynamic>>{};
+    final int gen = _generacion;
     try {
       await UniversalBle.requestPermissions();
+      if (_generacion != gen) {
+        return <String, dynamic>{
+          "ok": true,
+          "dispositivos": <Map<String, dynamic>>[],
+          "total": 0,
+          "error": "",
+        };
+      }
       UniversalBle.onScanResult = (BleDevice d) {
         final String nombre = (d.name ?? "").trim();
         final int rssi = d.rssi ?? -127;
@@ -278,11 +315,13 @@ class _RelojViewState extends State<RelojView> {
           android: AndroidOptions(scanMode: AndroidScanMode.lowLatency),
         ),
       );
-      await Future<void>.delayed(Duration(seconds: segundos));
-      try {
-        await UniversalBle.stopScan();
-      } catch (_) {
-        // Si ya se detuvo, no importa.
+      await _esperar(segundos, gen);
+      if (_generacion == gen) {
+        try {
+          await UniversalBle.stopScan();
+        } catch (_) {
+          // Si ya se detuvo, no importa.
+        }
       }
 
       final List<Map<String, dynamic>> lista =
@@ -333,11 +372,14 @@ class _RelojViewState extends State<RelojView> {
         "dispositivos": <Map<String, dynamic>>[],
       };
     } finally {
-      try {
-        UniversalBle.onScanResult = null;
-        await UniversalBle.stopScan();
-      } catch (_) {
-        // Nada que detener.
+      // Si "detener" corto el escaneo (o ya empezo otro), no tocar su estado.
+      if (_generacion == gen) {
+        try {
+          UniversalBle.onScanResult = null;
+          await UniversalBle.stopScan();
+        } catch (_) {
+          // Nada que detener.
+        }
       }
     }
   }
@@ -385,8 +427,10 @@ class _RelojViewState extends State<RelojView> {
     } catch (error) {
       res["error"] = _short(error);
     } finally {
-      if (conectado) {
+      if (_conectado == id) {
         _conectado = "";
+      }
+      if (conectado) {
         try {
           await UniversalBle.disconnect(id,
               timeout: const Duration(seconds: 5));
@@ -459,16 +503,24 @@ class _RelojViewState extends State<RelojView> {
       res["error"] = "sin identificador de dispositivo";
       return res;
     }
+    final int gen = _generacion;
     bool conectado = false;
     try {
       await UniversalBle.connect(id, timeout: const Duration(seconds: 15));
       conectado = true;
       _conectado = id;
+      if (_generacion != gen) {
+        res["error"] = "detenido";
+        return res;
+      }
       final List<BleService> svcs = await UniversalBle.discoverServices(
         id,
         timeout: const Duration(seconds: 15),
       );
       UniversalBle.onValueChange = (BleCharacteristicValue v) {
+        if (_generacion != gen) {
+          return;
+        }
         if (paquetes.length < 80) {
           paquetes.add(<String, dynamic>{
             "uuid": v.characteristicId,
@@ -503,7 +555,7 @@ class _RelojViewState extends State<RelojView> {
           }
         }
       }
-      await Future<void>.delayed(Duration(seconds: segundos));
+      final bool completo = await _esperar(segundos, gen);
       for (final BleService s in svcs) {
         for (final BleCharacteristic c in s.characteristics) {
           if (suscritos.contains(_corto(c.uuid))) {
@@ -520,17 +572,25 @@ class _RelojViewState extends State<RelojView> {
           }
         }
       }
-      res["ok"] = true;
+      if (completo && _generacion == gen) {
+        res["ok"] = true;
+      } else {
+        res["error"] = "detenido";
+      }
     } catch (error) {
       res["error"] = _short(error);
     } finally {
-      try {
-        UniversalBle.onValueChange = null;
-      } catch (_) {
-        // Sin plataforma BLE.
+      if (_generacion == gen) {
+        try {
+          UniversalBle.onValueChange = null;
+        } catch (_) {
+          // Sin plataforma BLE.
+        }
+      }
+      if (_conectado == id) {
+        _conectado = "";
       }
       if (conectado) {
-        _conectado = "";
         try {
           await UniversalBle.disconnect(id,
               timeout: const Duration(seconds: 5));
