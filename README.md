@@ -92,9 +92,11 @@ teléfono y si sus botones se pueden usar desde la app:
   sistema.
 
 Los avances y errores del panel aparecen justo debajo de los botones, para no
-quedar ocultos tras la lista del GATT. La vista que habla con el Bluetooth se
-monta en el overlay de la página (fuera del panel emergente), así que abrir,
-cerrar y reabrir el panel no rompe sus llamadas ni la escucha de botones.
+quedar ocultos tras la lista del GATT. El panel se abre a pantalla completa con
+contenido desplazable, para poder bajar hasta el final de las lecturas largas.
+La vista que habla con el Bluetooth se monta en el overlay de la página (fuera
+del panel emergente), así que abrir, cerrar y reabrir el panel no rompe sus
+llamadas ni la escucha de botones.
 
 Las lecturas largas (GATT y paquetes) se pueden seleccionar y copiar para
 compartirlas.

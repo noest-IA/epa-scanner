@@ -614,6 +614,14 @@ def main() -> int:
             await asyncio.sleep(0.05)
             check("panel del reloj abierto",
                   app3.reloj_panel.visible and len(page3.dialogs) == 1)
+            hoja = page3.dialogs[0]
+            check("panel del reloj desplazable a pantalla completa",
+                  hoja.fullscreen is True
+                  and hoja.scrollable is True
+                  and isinstance(hoja.content.content, ft.Column)
+                  and hoja.content.content.scroll == ft.ScrollMode.AUTO
+                  and hoja.content.content.controls == [app3.reloj_panel],
+                  f"{hoja.fullscreen} {hoja.scrollable}")
             check("vista del reloj reutilizada y fuera del panel",
                   isinstance(app3.reloj_view, FakeReloj)
                   and app3.reloj_view is not None

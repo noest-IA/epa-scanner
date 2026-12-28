@@ -1096,19 +1096,42 @@ class EpaScanner:
     # ------------------------------------------------------------------ #
     # paneles
     # ------------------------------------------------------------------ #
-    def _open_sheet(self, content: ft.Control) -> None:
+    def _open_sheet(self, content: ft.Control, scroll: bool = False) -> None:
         if self._dialog_open:
             try:
                 self.page.pop_dialog()
             except Exception:  # noqa: BLE001
                 pass
-        sheet = ft.BottomSheet(
-            content=ft.Container(content=content, padding=18),
-            show_drag_handle=True,
-            bgcolor=CARD,
-            scrollable=True,
-            on_dismiss=self._on_sheet_dismiss,
-        )
+        if scroll:
+            # El BottomSheet normal no desplaza su contenido: se le da toda la
+            # altura y se envuelve el panel en una columna desplazable, para
+            # que las lecturas largas (GATT, paquetes) se puedan deslizar.
+            cuerpo = ft.Container(
+                content=ft.Column(
+                    [content],
+                    scroll=ft.ScrollMode.AUTO,
+                    expand=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                ),
+                padding=18,
+                expand=True,
+            )
+            sheet = ft.BottomSheet(
+                content=cuerpo,
+                show_drag_handle=True,
+                bgcolor=CARD,
+                scrollable=True,
+                fullscreen=True,
+                on_dismiss=self._on_sheet_dismiss,
+            )
+        else:
+            sheet = ft.BottomSheet(
+                content=ft.Container(content=content, padding=18),
+                show_drag_handle=True,
+                bgcolor=CARD,
+                scrollable=True,
+                on_dismiss=self._on_sheet_dismiss,
+            )
         self._dialog_open = True
         self.page.show_dialog(sheet)
         self._camera("stop")
@@ -1204,9 +1227,11 @@ class EpaScanner:
                     "2) Toca el reloj en la lista para ver sus servicios GATT. "
                     "Si no aparece, escribe su dirección MAC o toca un "
                     "dispositivo conocido del teléfono.\n"
-                    "3) «Escuchar 15 s» recibe lo que el reloj notifique. "
-                    "«Probar botones» mira si sus botones llegan al teléfono "
-                    "como teclas multimedia (pausa antes cualquier música).",
+                    "3) «Escuchar 15 s» recibe lo que el reloj notifique por sí "
+                    "solo (algunos relojes solo responden si se les escribe un "
+                    "comando o se pulsan sus botones). «Probar botones» mira "
+                    "si sus botones llegan al teléfono como teclas multimedia "
+                    "(pausa antes cualquier música).",
                     size=11,
                     color=MUTED,
                 ),
@@ -1240,7 +1265,7 @@ class EpaScanner:
         self.result_card.visible = False
         self.link_panel.visible = False
         self.product_panel.visible = False
-        self._open_sheet(self.reloj_panel)
+        self._open_sheet(self.reloj_panel, scroll=True)
         self._run(self._reloj_estado_async)
         self._run(self._reloj_conocidos_async)
 
@@ -1649,7 +1674,12 @@ class EpaScanner:
             + (", ".join(suscritos) if suscritos else "ninguna característica")
         ]
         if not paquetes:
-            lineas.append("No llegaron notificaciones en 15 s.")
+            lineas.append(
+                "No llegaron notificaciones en 15 s. El reloj puede necesitar "
+                "que le escriban un comando en su característica de escritura "
+                "(p. ej. 6e400002) o que se pulsen sus botones; muchos no "
+                "envían nada por sí solos."
+            )
         for i, p in enumerate(
             [x for x in paquetes if isinstance(x, dict)][:40], start=1
         ):
