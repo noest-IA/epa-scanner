@@ -139,6 +139,19 @@ jobs:
             rea inspect-android-class "${APK_PATH}" "$cls" --detail complete --json --full-output > "${REPORT_DIR}/classes/${name}.json" 2> "${REPORT_DIR}/classes/${name}.stderr" || echo "failed $cls"
           done < "${REPORT_DIR}/classes.txt"
 
+      - name: Descompilar clases BLE con JADX CLI
+        run: |
+          mkdir -p "${RUNNER_TEMP}/jadx"
+          curl -fL -o "${RUNNER_TEMP}/jadx.zip" "https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip"
+          unzip -q "${RUNNER_TEMP}/jadx.zip" -d "${RUNNER_TEMP}/jadx"
+          JADX="${RUNNER_TEMP}/jadx/bin/jadx"
+          mkdir -p "${REPORT_DIR}/jadx-src"
+          while IFS= read -r cls; do
+            [ -z "$cls" ] && continue
+            name="${cls//\//_}.java"
+            "$JADX" --single-class "$cls" --single-class-output "${REPORT_DIR}/jadx-src/${name}" "${APK_PATH}" > /dev/null 2> "${REPORT_DIR}/jadx-src/${name}.stderr" || echo "failed $cls"
+          done < "${REPORT_DIR}/classes.txt"
+
       - name: Subir artifact
         if: always()
         uses: actions/upload-artifact@v4
