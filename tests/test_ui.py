@@ -171,6 +171,53 @@ class FakeReloj(ft.Column):
             "error": "",
         }
         self.teclas_res = {"ok": True, "estado": "ok"}
+        self.protocolo_res = {
+            "ok": True,
+            "accion": "diagnostico",
+            "servicio": "6e400001-b5a3-f393-e0a9-e50e24dcca9f",
+            "uart": {
+                "servicio": "6e400001-b5a3-f393-e0a9-e50e24dcca9f",
+                "escritura": "6e400002-b5a3-f393-e0a9-e50e24dcca9f",
+                "notificacion": "6e400003-b5a3-f393-e0a9-e50e24dcca9f",
+            },
+            "version": 1,
+            "lecturas": [
+                "Versión protocolo (2a27): V1.2 · 56 31 2E 32"
+            ],
+            "enviado": [
+                "pedir funciones (25/0) → "
+                "DF 00 05 B0 19 01 00 00 00 04 AA 00 00 00"
+            ],
+            "eventos": [
+                {
+                    "tipo": "rx",
+                    "hex": "DF 00 09 B0 19 01 00 00 04 AA 00 00 00",
+                    "ascii": "·",
+                },
+                {
+                    "tipo": "DF",
+                    "cmd": 25,
+                    "key": 0,
+                    "largo": 4,
+                    "valida": True,
+                    "hex": "DF 00 09 B0 19 01 00 00 04 AA 00 00 00",
+                    "payload": "AA 00 00 00",
+                    "ascii": "·",
+                    "detalle": "FUNCIONES · BLE3, hora24 · 4 B",
+                },
+                {
+                    "tipo": "FD",
+                    "cmd": 3,
+                    "key": 0,
+                    "indice": 0,
+                    "estado": 1,
+                    "valida": True,
+                    "hex": "FD 00 05 06 03 00 00 00 01",
+                    "detalle": "VINCULAR (bind) · OK · idx=0",
+                },
+            ],
+            "error": "",
+        }
         self.dispositivos_res = {
             "ok": True,
             "dispositivos": [
@@ -192,6 +239,7 @@ class FakeReloj(ft.Column):
         self.conectados: list[str] = []
         self.escuchas: list[tuple[str, int]] = []
         self.teclas_llamadas: list[bool] = []
+        self.protocolos: list[tuple[str, str, str]] = []
         self.vinculados: int = 0
         self.detenidos: int = 0
         self.teclas_activas: bool = False
@@ -231,6 +279,17 @@ class FakeReloj(ft.Column):
         self.teclas_llamadas.append(activar)
         self.teclas_activas = activar
         return dict(self.teclas_res)
+
+    async def protocolo(
+        self,
+        device_id: str,
+        accion: str = "diagnostico",
+        datos_hex: str = "",
+        page=None,
+    ) -> dict:
+        self._pagina(page)
+        self.protocolos.append((device_id, accion, datos_hex))
+        return dict(self.protocolo_res)
 
     async def detener(self, page=None) -> dict:
         self._pagina(page)
@@ -634,6 +693,9 @@ def main() -> int:
                   app3.reloj_estado.value)
             check("escuchar deshabilitado sin conectar",
                   app3.reloj_btn_escuchar.disabled)
+            check("probar protocolo deshabilitado sin conectar",
+                  app3.reloj_btn_protocolo.disabled
+                  and app3.reloj_btn_raw.disabled)
 
             view = app3.reloj_view
             app3._reloj_buscar()
@@ -673,6 +735,63 @@ def main() -> int:
                   "Batería (2a19): 84 %" in detalle, detalle[:220])
             check("escuchar habilitado tras conectar",
                   not app3.reloj_btn_escuchar.disabled)
+            check("probar protocolo habilitado tras conectar",
+                  not app3.reloj_btn_protocolo.disabled
+                  and not app3.reloj_btn_raw.disabled)
+
+            # probar protocolo Duofit Pro (tramas DF/FD)
+            app3._reloj_protocolo_click()
+            await asyncio.sleep(0.05)
+            check("protocolo diagnostico llamado",
+                  view.protocolos
+                  == [("AA:BB:CC:DD:EE:FF", "diagnostico", "")],
+                  str(view.protocolos))
+            check("protocolo muestra canal y lecturas",
+                  "Protocolo Duofit Pro" in app3.reloj_protocolo.value
+                  and "6e400003" in app3.reloj_protocolo.value
+                  and "Versión protocolo" in app3.reloj_protocolo.value,
+                  app3.reloj_protocolo.value[:240])
+            check("protocolo muestra DF y ACK FD",
+                  "FUNCIONES" in app3.reloj_protocolo.value
+                  and "VINCULAR (bind)" in app3.reloj_protocolo.value
+                  and "1 respuesta(s) DF" in app3.reloj_estado.value
+                  and "1 ACK FD" in app3.reloj_estado.value,
+                  app3.reloj_estado.value)
+
+            # trama hexadecimal manual
+            app3.reloj_protocolo_hex.value = "   "
+            app3._reloj_raw_click()
+            await asyncio.sleep(0.05)
+            check("trama vacia avisa en rojo",
+                  "hexadecimal" in app3.reloj_estado.value
+                  and app3.reloj_estado.color == app_module.RED
+                  and len(view.protocolos) == 1,
+                  app3.reloj_estado.value)
+            app3.reloj_protocolo_hex.value = "DF 00 05 00 19 00 00 00 00"
+            app3._reloj_raw_click()
+            await asyncio.sleep(0.05)
+            check("trama manual enviada tal cual",
+                  view.protocolos[-1]
+                  == ("AA:BB:CC:DD:EE:FF", "raw",
+                      "DF 00 05 00 19 00 00 00 00"),
+                  str(view.protocolos))
+            check("respuesta de trama manual visible",
+                  "acción=raw" in app3.reloj_protocolo.value
+                  and "FUNCIONES" in app3.reloj_protocolo.value,
+                  app3.reloj_protocolo.value[:200])
+
+            # error del protocolo en rojo y botones recuperados
+            protocolo_ok = view.protocolo_res
+            view.protocolo_res = {"ok": False, "error": "canal ausente"}
+            app3._reloj_protocolo_click()
+            await asyncio.sleep(0.05)
+            check("error de protocolo en rojo",
+                  "canal ausente" in app3.reloj_estado.value
+                  and app3.reloj_estado.color == app_module.RED
+                  and app3.reloj_protocolo.color == app_module.RED
+                  and not app3.reloj_btn_protocolo.disabled,
+                  app3.reloj_estado.value)
+            view.protocolo_res = protocolo_ok
 
             app3._reloj_escuchar()
             await asyncio.sleep(0.05)
@@ -871,10 +990,14 @@ def main() -> int:
                 await real.escuchar("AA:BB:CC:DD:EE:FF", 15, pag)
                 await real.teclas(True, pag)
                 await real.detener(pag)
+                await real.protocolo(
+                    "AA:BB:CC:DD:EE:FF", "raw", "DF 00 05", pag
+                )
                 nombres = [m for _, m, _ in pag.session.llamadas]
                 check("reloj real: metodos por sesion",
                       nombres == ["estado", "escanear", "dispositivos",
-                                  "conectar", "escuchar", "teclas", "detener"],
+                                  "conectar", "escuchar", "teclas", "detener",
+                                  "protocolo"],
                       str(nombres))
                 check("reloj real: argumentos completos",
                       pag.session.llamadas[1][2] == {"segundos": 12}
@@ -882,7 +1005,10 @@ def main() -> int:
                       == {"id": "AA:BB:CC:DD:EE:FF"}
                       and pag.session.llamadas[4][2]
                       == {"id": "AA:BB:CC:DD:EE:FF", "segundos": 15}
-                      and pag.session.llamadas[5][2] == {"activar": True},
+                      and pag.session.llamadas[5][2] == {"activar": True}
+                      and pag.session.llamadas[7][2]
+                      == {"id": "AA:BB:CC:DD:EE:FF", "accion": "raw",
+                          "hex": "DF 00 05"},
                       str(pag.session.llamadas))
                 check("reloj real: mismo id de control",
                       all(cid == real._i

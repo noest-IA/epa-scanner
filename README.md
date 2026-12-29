@@ -90,6 +90,19 @@ teléfono y si sus botones se pueden usar desde la app:
   botones del reloj. Pausa antes cualquier música que esté sonando en el
   teléfono. Si no aparece ninguna, el reloj no las reenvía como teclas del
   sistema.
+- **Probar protocolo** (con el reloj conectado): habla el protocolo de Duofit
+  Pro por el servicio `6E400001` (escritura `6E400002`, notificación
+  `6E400003`, en los UUID que anuncie el reloj). Lee las características
+  estándar `2A27`/`2A26`/`2A28`/`2A25`/`2A19`, se suscribe a las
+  notificaciones y envía tramas `DF` (cabecera `DF`, longitud, suma de
+  control, comando, versión, subcomando, longitud del payload y payload) en
+  trozos de 20 bytes: pide funciones (`25/0`), vincula (`3/0`), ajusta la hora
+  (`2/1`) y pide los ajustes (`9/0`). Las respuestas `DF` se reensamblan y se
+  contestan con el ACK `FD` de 9 bytes; el panel muestra el canal encontrado,
+  las lecturas y las tramas `DF`/`FD` decodificadas.
+- **Enviar trama**: campo y botón para mandar tal cual una trama hexadecimal
+  (por ejemplo `DF 00 05 ...`) por la característica de escritura del canal
+  Duofit, también en trozos de 20 bytes, y ver la respuesta.
 
 Los avances y errores del panel aparecen justo debajo de los botones, para no
 quedar ocultos tras la lista del GATT. El panel se abre a pantalla completa con

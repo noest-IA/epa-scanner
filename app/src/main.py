@@ -261,6 +261,16 @@ class EpaScanner:
         self.reloj_detalle = ft.Text("", size=10, color=MUTED, selectable=True)
         self.reloj_escucha = ft.Text("", size=10, color=MUTED, selectable=True)
         self.reloj_teclas = ft.Text("", size=10, color=MUTED, selectable=True)
+        self.reloj_protocolo = ft.Text(
+            "", size=10, color=MUTED, selectable=True
+        )
+        self.reloj_protocolo_hex = ft.TextField(
+            label="Trama hexadecimal (opcional)",
+            hint_text="DF 00 05 00 19 00 00 00 00",
+            dense=True,
+            border_radius=12,
+            expand=True,
+        )
         self.reloj_btn_buscar = ft.FilledButton(
             "Buscar por Bluetooth",
             icon=ft.Icons.BLUETOOTH_SEARCHING,
@@ -279,6 +289,19 @@ class EpaScanner:
             icon=ft.Icons.WATCH,
             on_click=self._reloj_teclas_click,
             expand=True,
+        )
+        self.reloj_btn_protocolo = ft.OutlinedButton(
+            "Probar protocolo",
+            icon=ft.Icons.SETTINGS_ETHERNET,
+            on_click=self._reloj_protocolo_click,
+            disabled=True,
+            expand=True,
+        )
+        self.reloj_btn_raw = ft.OutlinedButton(
+            "Enviar trama",
+            icon=ft.Icons.SEND,
+            on_click=self._reloj_raw_click,
+            disabled=True,
         )
         self.reloj_dir = ft.TextField(
             label="Dirección del reloj (MAC)",
@@ -300,6 +323,7 @@ class EpaScanner:
         self._reloj_teclas_log: list[str] = []
         self._reloj_gen = 0
         self._reloj_abierto = False
+        self._reloj_protocolo_hex_ultimo = ""
         self.reloj_button = ft.IconButton(
             ft.Icons.WATCH,
             tooltip="Reloj Bluetooth (diagnóstico)",
@@ -1193,6 +1217,9 @@ class EpaScanner:
         self.reloj_escucha.color = MUTED
         self.reloj_teclas.value = ""
         self.reloj_teclas.color = MUTED
+        self.reloj_protocolo.value = ""
+        self.reloj_protocolo.color = MUTED
+        self.reloj_protocolo_hex.value = ""
         self.reloj_dir.value = ""
         self.reloj_conocidos.controls = []
         self.reloj_btn_buscar.disabled = False
@@ -1201,6 +1228,9 @@ class EpaScanner:
         self.reloj_btn_teclas.disabled = False
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_teclas.content = "Probar botones"
+        self.reloj_btn_protocolo.disabled = True
+        self.reloj_btn_raw.disabled = True
+        self.reloj_btn_protocolo.content = "Probar protocolo"
         self.reloj_panel.content = ft.Column(
             [
                 ft.Row(
@@ -1231,7 +1261,12 @@ class EpaScanner:
                     "solo (algunos relojes solo responden si se les escribe un "
                     "comando o se pulsan sus botones). «Probar botones» mira "
                     "si sus botones llegan al teléfono como teclas multimedia "
-                    "(pausa antes cualquier música).",
+                    "(pausa antes cualquier música).\n"
+                    "4) Con el reloj conectado, «Probar protocolo» habla el "
+                    "protocolo Duofit Pro (servicio 6E400001, tramas DF/FD): "
+                    "pide funciones, vincula, ajusta la hora y pide los "
+                    "ajustes. «Enviar trama» manda los bytes hexadecimales "
+                    "escritos tal cual, en trozos de 20.",
                     size=11,
                     color=MUTED,
                 ),
@@ -1240,10 +1275,20 @@ class EpaScanner:
                     [self.reloj_btn_escuchar, self.reloj_btn_teclas],
                     spacing=8,
                 ),
+                ft.Row(
+                    [self.reloj_btn_protocolo],
+                    spacing=8,
+                ),
+                ft.Row(
+                    [self.reloj_protocolo_hex, self.reloj_btn_raw],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
                 self.reloj_estado,
                 self.reloj_lista,
                 self.reloj_escucha,
                 self.reloj_teclas,
+                self.reloj_protocolo,
                 self.reloj_detalle,
                 ft.Text(
                     "¿No aparece en la búsqueda? Conecta por dirección "
@@ -1428,6 +1473,7 @@ class EpaScanner:
         self._reloj_teclas_on = False
         self.reloj_btn_teclas.content = "Probar botones"
         self.reloj_btn_escuchar.content = "Escuchar 15 s"
+        self.reloj_btn_protocolo.content = "Probar protocolo"
         view = self.reloj_view
         if view is None:
             return
@@ -1455,6 +1501,8 @@ class EpaScanner:
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = True
         self.reloj_btn_dir.disabled = True
+        self.reloj_btn_protocolo.disabled = True
+        self.reloj_btn_raw.disabled = True
         self.reloj_estado.value = "Buscando dispositivos Bluetooth (12 s)…"
         self.reloj_estado.color = MUTED
         self.reloj_lista.controls = []
@@ -1472,6 +1520,8 @@ class EpaScanner:
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_teclas.disabled = False
         self.reloj_btn_escuchar.disabled = not bool(self._reloj_id)
+        self.reloj_btn_protocolo.disabled = not bool(self._reloj_id)
+        self.reloj_btn_raw.disabled = not bool(self._reloj_id)
         self._run(self._reloj_conocidos_async)
         if not res.get("ok"):
             self.reloj_estado.value = (
@@ -1551,6 +1601,10 @@ class EpaScanner:
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = True
         self.reloj_btn_dir.disabled = True
+        self.reloj_btn_protocolo.disabled = True
+        self.reloj_btn_raw.disabled = True
+        self.reloj_protocolo.value = ""
+        self.reloj_protocolo.color = MUTED
         self.reloj_estado.value = (
             f"Conectando a {nombre} y leyendo sus servicios…"
         )
@@ -1571,6 +1625,8 @@ class EpaScanner:
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_teclas.disabled = False
         self.reloj_btn_dir.disabled = False
+        self.reloj_btn_protocolo.disabled = True
+        self.reloj_btn_raw.disabled = True
         if not res.get("ok"):
             self._reloj_id = ""
             self.reloj_btn_escuchar.disabled = True
@@ -1611,6 +1667,8 @@ class EpaScanner:
             texto = texto[:6000] + "\n…"
         self.reloj_detalle.value = texto
         self.reloj_btn_escuchar.disabled = False
+        self.reloj_btn_protocolo.disabled = False
+        self.reloj_btn_raw.disabled = False
         self.reloj_estado.value = (
             "Leído. Con la app del reloj cerrada, pulsa «Escuchar 15 s» para "
             "ver qué notifica el reloj (abre su app o mueve sus pantallas "
@@ -1636,6 +1694,8 @@ class EpaScanner:
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_escuchar.content = "Escuchando…"
         self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_protocolo.disabled = True
+        self.reloj_btn_raw.disabled = True
         self.reloj_estado.value = (
             "Escuchando 15 s… abre la app del reloj o pulsa sus botones."
         )
@@ -1657,6 +1717,8 @@ class EpaScanner:
         self.reloj_btn_escuchar.disabled = False
         self.reloj_btn_escuchar.content = "Escuchar 15 s"
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_protocolo.disabled = not bool(self._reloj_id)
+        self.reloj_btn_raw.disabled = not bool(self._reloj_id)
         if not res.get("ok"):
             self.reloj_estado.value = (
                 f"No se pudo escuchar: {res.get('error') or 'error'}"
@@ -1689,6 +1751,181 @@ class EpaScanner:
             )
         self.reloj_escucha.value = "\n".join(lineas)
         self.reloj_estado.value = "Escucha terminada. Se desconectó del reloj."
+        self.reloj_estado.color = MUTED
+        self.page.update()
+
+    def _reloj_protocolo_click(self, _e=None) -> None:
+        """Prueba el protocolo Duofit Pro (DF/FD) con el reloj conectado."""
+        if (
+            self.reloj_view is None
+            or self._reloj_ocupado
+            or not self._reloj_id
+        ):
+            return
+        self._run(lambda: self._reloj_protocolo_async("diagnostico", ""))
+
+    def _reloj_raw_click(self, _e=None) -> None:
+        """Manda una trama hexadecimal tal cual al reloj conectado."""
+        if (
+            self.reloj_view is None
+            or self._reloj_ocupado
+            or not self._reloj_id
+        ):
+            return
+        datos = str(self.reloj_protocolo_hex.value or "").strip()
+        if not datos:
+            mensaje = (
+                "Escribe una trama hexadecimal, por ejemplo: "
+                "DF 00 05 00 19 00 00 00 00."
+            )
+            self.reloj_estado.value = mensaje
+            self.reloj_estado.color = RED
+            self.reloj_protocolo.value = mensaje
+            self.reloj_protocolo.color = RED
+            self.page.update()
+            return
+        self._reloj_protocolo_hex_ultimo = datos
+        self._run(lambda: self._reloj_protocolo_async("raw", datos))
+
+    @staticmethod
+    def _reloj_protocolo_texto(accion: str, res: dict) -> str:
+        """Arma el volcado legible de una prueba del protocolo Duofit Pro."""
+        lineas = [f"Protocolo Duofit Pro · acción={accion}"]
+        uart = res.get("uart")
+        if isinstance(uart, dict):
+            lineas.append(
+                "Canal: servicio "
+                f"{uart.get('servicio') or '?'} · escritura "
+                f"{uart.get('escritura') or '?'} · notificación "
+                f"{uart.get('notificacion') or '?'} · versión protocolo "
+                f"{res.get('version') or '?'}"
+            )
+        lecturas = [
+            str(x) for x in (res.get("lecturas") or []) if isinstance(x, str)
+        ]
+        if lecturas:
+            lineas.append("Lecturas:")
+            lineas.extend(f"  {x}" for x in lecturas)
+        enviado = [
+            str(x) for x in (res.get("enviado") or []) if isinstance(x, str)
+        ]
+        if enviado:
+            lineas.append("Enviado:")
+            lineas.extend(f"  {x}" for x in enviado)
+        eventos = [e for e in (res.get("eventos") or []) if isinstance(e, dict)]
+        if eventos:
+            lineas.append(f"Respuestas del reloj ({len(eventos)}):")
+            for ev in eventos[:80]:
+                tipo = str(ev.get("tipo") or "")
+                if tipo == "rx":
+                    lineas.append(
+                        f"  RX: {ev.get('hex') or ''} · "
+                        f"{ev.get('ascii') or ''}"
+                    )
+                elif tipo == "DF":
+                    lineas.append(
+                        f"  DF: {ev.get('detalle') or ''} · payload="
+                        f"{ev.get('payload') or ''} · ascii="
+                        f"{ev.get('ascii') or ''}"
+                    )
+                elif tipo == "FD":
+                    lineas.append(
+                        f"  FD: {ev.get('detalle') or ''} · "
+                        f"{ev.get('hex') or ''}"
+                    )
+                else:
+                    det = str(ev.get("detalle") or "")
+                    hx = str(ev.get("hex") or "")
+                    etiqueta = tipo.upper() or "EVENTO"
+                    extra = f" · {hx}" if hx else ""
+                    lineas.append(f"  {etiqueta}: {det}{extra}")
+            if len(eventos) > 80:
+                lineas.append(f"  … {len(eventos) - 80} evento(s) más")
+        else:
+            lineas.append(
+                "Sin respuestas del reloj (0 tramas DF/FD). Puede que el "
+                "reloj no use este protocolo o que necesite otro comando."
+            )
+        texto = "\n".join(lineas)
+        if len(texto) > 12000:
+            texto = texto[:12000] + "\n…"
+        return texto
+
+    async def _reloj_protocolo_async(self, accion: str, datos_hex: str) -> None:
+        view = self.reloj_view
+        pid = self._reloj_id
+        if view is None or not pid:
+            return
+        gen = self._reloj_gen
+        self._reloj_ocupado = True
+        self.reloj_btn_buscar.disabled = True
+        self.reloj_btn_dir.disabled = True
+        self.reloj_btn_escuchar.disabled = True
+        self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_protocolo.disabled = True
+        self.reloj_btn_raw.disabled = True
+        self.reloj_btn_protocolo.content = (
+            "Probando…" if accion != "raw" else "Probar protocolo"
+        )
+        if accion == "raw":
+            self.reloj_protocolo.value = (
+                f"Enviando trama hexadecimal: {datos_hex}"
+            )
+        else:
+            self.reloj_protocolo.value = "Probando protocolo Duofit Pro…"
+        self.reloj_protocolo.color = MUTED
+        self.reloj_estado.value = (
+            "Enviando trama al reloj…"
+            if accion == "raw"
+            else "Probando protocolo Duofit Pro (DF/FD)…"
+        )
+        self.reloj_estado.color = MUTED
+        self.page.update()
+        try:
+            res = await view.protocolo(pid, accion, datos_hex, page=self.page)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if gen != self._reloj_gen or view is not self.reloj_view:
+            return
+        self._reloj_ocupado = False
+        self.reloj_btn_buscar.disabled = False
+        self.reloj_btn_dir.disabled = False
+        self.reloj_btn_escuchar.disabled = not bool(self._reloj_id)
+        self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_protocolo.disabled = not bool(self._reloj_id)
+        self.reloj_btn_raw.disabled = not bool(self._reloj_id)
+        self.reloj_btn_protocolo.content = "Probar protocolo"
+        if not res.get("ok"):
+            self.reloj_estado.value = (
+                "No se pudo probar el protocolo: "
+                f"{res.get('error') or 'error'}"
+            )
+            self.reloj_estado.color = RED
+            self.reloj_protocolo.value = self.reloj_estado.value
+            self.reloj_protocolo.color = RED
+            self.page.update()
+            return
+        self.reloj_protocolo.value = self._reloj_protocolo_texto(
+            accion, res
+        )
+        self.reloj_protocolo.color = MUTED
+        eventos = [
+            e for e in (res.get("eventos") or []) if isinstance(e, dict)
+        ]
+        n_df = sum(1 for e in eventos if e.get("tipo") == "DF")
+        n_fd = sum(1 for e in eventos if e.get("tipo") == "FD")
+        if accion == "raw":
+            self.reloj_estado.value = (
+                "Trama enviada. "
+                f"{n_df} respuesta(s) DF y {n_fd} ACK FD. Se desconectó "
+                "del reloj."
+            )
+        else:
+            self.reloj_estado.value = (
+                "Protocolo Duofit Pro probado: "
+                f"{n_df} respuesta(s) DF y {n_fd} ACK FD. Se desconectó "
+                "del reloj."
+            )
         self.reloj_estado.color = MUTED
         self.page.update()
 

@@ -130,6 +130,29 @@ class RelojView(ft.LayoutControl):
         )
         return self._dict(res)
 
+    async def protocolo(
+        self,
+        device_id: str,
+        accion: str = "diagnostico",
+        datos_hex: str = "",
+        page=None,
+    ) -> dict:
+        """Prueba el protocolo Duofit Pro (tramas DF/FD por 6E400001/2/3).
+
+        Acciones: diagnostico, funciones, bind, hora, ajustes, historial,
+        pasos, tiempo_real, buscar, info y raw (con ``datos_hex``).
+        """
+        res = await self._llamar(
+            "protocolo",
+            {
+                "id": str(device_id),
+                "accion": str(accion),
+                "hex": str(datos_hex),
+            },
+            page=page,
+        )
+        return self._dict(res)
+
     async def detener(self, page=None) -> dict:
         """Corta escaneo, conexion y prueba de botones en curso."""
         return self._dict(await self._llamar("detener", page=page))
