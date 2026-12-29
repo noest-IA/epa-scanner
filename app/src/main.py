@@ -88,6 +88,68 @@ BADGES = {
     "search": "Elegido a mano",
 }
 
+# Atajos de las teclas multimedia del reloj (los eventos "tecla" traen
+# "nombre", "codigo" y "accion"). Cada tecla puede asignarse una de estas
+# acciones; "alternar dictacion" hace lo mismo que tocar el microfono:
+# si esta escuchando, lo detiene; si no, lo inicia.
+TECLA_ACCIONES = ("alternar dictacion", "detener dictacion", "ignorar")
+TECLAS_RELOJ = {
+    "PLAY": "alternar dictacion",
+    "PAUSE": "detener dictacion",
+    "NEXT": "ignorar",
+    "PREVIOUS": "ignorar",
+    "STOP": "ignorar",
+    "CAMERA": "ignorar",
+    "HEADSET_HOOK": "ignorar",
+    "VOLUME_UP": "ignorar",
+    "VOLUME_DOWN": "ignorar",
+}
+
+
+def atajos_path() -> Path | None:
+    """Archivo con los atajos tecla -> accion del reloj.
+
+    Solo existe con la carpeta de datos que Flet entrega al APK; en el
+    escritorio (sin ``FLET_APP_STORAGE_DATA``) no se persiste nada.
+    """
+    storage = os.environ.get("FLET_APP_STORAGE_DATA")
+    if not storage:
+        return None
+    return Path(storage) / "atajos_reloj.json"
+
+
+def cargar_atajos() -> dict[str, str]:
+    """Lee los atajos guardados; lo que no valga se queda con su defecto."""
+    atajos = dict(TECLAS_RELOJ)
+    ruta = atajos_path()
+    if ruta is None or not ruta.exists():
+        return atajos
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # noqa: BLE001 - archivo inutilizable
+        return atajos
+    if not isinstance(datos, dict):
+        return atajos
+    for clave, accion in datos.items():
+        if clave in TECLAS_RELOJ and accion in TECLA_ACCIONES:
+            atajos[clave] = accion
+    return atajos
+
+
+def guardar_atajos(atajos: dict[str, str]) -> None:
+    """Guarda los atajos; un fallo de escritura nunca debe tumbar la UI."""
+    ruta = atajos_path()
+    if ruta is None:
+        return
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(
+            json.dumps(atajos, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:  # noqa: BLE001 - sin carpeta escribible
+        log.debug("No se pudieron guardar los atajos del reloj", exc_info=True)
+
 
 def parse_detection(data) -> tuple[str, str]:
     """Normaliza lo que llega del lector: (codigo, formato)."""
@@ -324,6 +386,9 @@ class EpaScanner:
         self._reloj_gen = 0
         self._reloj_abierto = False
         self._reloj_protocolo_hex_ultimo = ""
+        # Atajos por tecla del reloj (ver TECLAS_RELOJ), guardados entre
+        # sesiones para no perder lo que el usuario personalice.
+        self._tecla_accion: dict[str, str] = cargar_atajos()
         self.reloj_button = ft.IconButton(
             ft.Icons.WATCH,
             tooltip="Reloj Bluetooth (diagnóstico)",
@@ -1288,6 +1353,7 @@ class EpaScanner:
                 self.reloj_lista,
                 self.reloj_escucha,
                 self.reloj_teclas,
+                self._tecla_atajos_row(),
                 self.reloj_protocolo,
                 self.reloj_detalle,
                 ft.Text(
@@ -1670,12 +1736,16 @@ class EpaScanner:
         self.reloj_btn_protocolo.disabled = False
         self.reloj_btn_raw.disabled = False
         self.reloj_estado.value = (
-            "Leído. Con la app del reloj cerrada, pulsa «Escuchar 15 s» para "
-            "ver qué notifica el reloj (abre su app o mueve sus pantallas "
-            "mientras escucha)."
+            "Leído. La escucha de botones queda activa sola: pulsa los "
+            "botones del reloj para dictar (PLAY alterna el micrófono). "
+            "También puedes pulsar «Escuchar 15 s» para ver qué notifica "
+            "el reloj (abre su app o mueve sus pantallas mientras escucha)."
         )
         self.reloj_estado.color = MUTED
         self.page.update()
+        # Los botones del reloj llegan como teclas multimedia: sin abrir la
+        # sesion no se oye nada, asi que al conectar ya se activa sola.
+        self._run(self._reloj_teclas_activas)
 
     def _reloj_escuchar(self, _e=None) -> None:
         if self.reloj_view is None or self._reloj_ocupado or not self._reloj_id:
@@ -1932,14 +2002,18 @@ class EpaScanner:
     def _reloj_teclas_click(self, _e=None) -> None:
         if self.reloj_view is None or self._reloj_ocupado:
             return
-        self._run(self._reloj_teclas_toggle)
+        self._run(
+            lambda: self._reloj_teclas_poner(not self._reloj_teclas_on)
+        )
 
-    async def _reloj_teclas_toggle(self) -> None:
+    async def _reloj_teclas_poner(self, activar: bool) -> None:
+        """Abre o cierra la sesion multimedia que oye los botones del reloj."""
         view = self.reloj_view
         if view is None:
             return
+        if activar == self._reloj_teclas_on:
+            return
         gen = self._reloj_gen
-        activar = not self._reloj_teclas_on
         self._reloj_ocupado = True
         self.reloj_btn_teclas.disabled = True
         self.reloj_teclas.color = MUTED
@@ -1954,6 +2028,11 @@ class EpaScanner:
         except Exception as exc:  # noqa: BLE001
             res = {"ok": False, "error": str(exc)}
         if gen != self._reloj_gen or view is not self.reloj_view:
+            # El panel se cerro o cambio de generacion a medias: si la
+            # sesion llego a abrirse, hay que cerrarla, o los botones del
+            # reloj seguirian llegando a una pantalla que ya no la espera.
+            if activar:
+                self._run(lambda: self._parar_teclas(view))
             return
         self._reloj_ocupado = False
         self.reloj_btn_teclas.disabled = False
@@ -1985,6 +2064,49 @@ class EpaScanner:
                 self.reloj_teclas.value = "\n".join(self._reloj_teclas_log)
         self.page.update()
 
+    async def _reloj_teclas_activas(self) -> None:
+        """Activa la escucha de botones al conectar, si aun no esta puesta."""
+        if (
+            self.reloj_view is None
+            or self._reloj_teclas_on
+            or self._reloj_ocupado
+            or not self._reloj_abierto
+        ):
+            return
+        await self._reloj_teclas_poner(True)
+
+    @staticmethod
+    async def _parar_teclas(view) -> None:
+        """Cierra la sesion multimedia si se abrio y el panel ya cerro."""
+        try:
+            await view.teclas(False, None)
+        except Exception:  # noqa: BLE001 - el panel ya no existe
+            log.debug("No se pudo cerrar la sesion de teclas", exc_info=True)
+
+    def _tecla_atajos_row(self) -> ft.Control:
+        """Fila con un selector por tecla: que tecla hace que."""
+        return ft.Row(
+            [self._tecla_atajo_dd(k) for k in TECLAS_RELOJ],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+    def _tecla_atajo_dd(self, clave: str) -> ft.Dropdown:
+        return ft.Dropdown(
+            label=clave,
+            options=list(TECLA_ACCIONES),
+            value=self._tecla_accion.get(clave, "ignorar"),
+            on_select=lambda e, clave=clave: self._set_tecla_accion(
+                clave, e.control.value
+            ),
+        )
+
+    def _set_tecla_accion(self, clave: str, accion: str) -> None:
+        valido = accion in TECLA_ACCIONES
+        if valido and self._tecla_accion.get(clave) != accion:
+            self._tecla_accion[clave] = accion
+            guardar_atajos(self._tecla_accion)
+
     def _on_reloj_tecla(self, e) -> None:
         """Aviso del telefono: llego una tecla multimedia (boton del reloj)."""
         datos = getattr(e, "data", None)
@@ -2001,6 +2123,12 @@ class EpaScanner:
             f"#{len(self._reloj_teclas_log) + 1} · {nombre} (código {codigo})"
         )
         del self._reloj_teclas_log[:-12]
+        accion = self._tecla_accion.get(nombre, "ignorar")
+        if accion == "alternar dictacion":
+            # Igual que tocar el microfono: alterna la dictacion.
+            self._mic_pressed()
+        elif accion == "detener dictacion":
+            self._run(self._stop_listening)
         if self._reloj_teclas_on:
             self.reloj_teclas.value = "\n".join(self._reloj_teclas_log)
         try:

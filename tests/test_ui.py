@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -738,6 +739,15 @@ def main() -> int:
             check("probar protocolo habilitado tras conectar",
                   not app3.reloj_btn_protocolo.disabled
                   and not app3.reloj_btn_raw.disabled)
+            check("escucha de botones activa sola al conectar",
+                  view.teclas_llamadas == [True]
+                  and app3.reloj_btn_teclas.content == "Detener prueba"
+                  and app3._reloj_teclas_on,
+                  f"{view.teclas_llamadas} "
+                  f"{app3.reloj_btn_teclas.content}")
+            check("aviso de teclas escuchando",
+                  "Escuchando teclas" in app3.reloj_teclas.value,
+                  app3.reloj_teclas.value)
 
             # probar protocolo Duofit Pro (tramas DF/FD)
             app3._reloj_protocolo_click()
@@ -806,13 +816,11 @@ def main() -> int:
                   in app3.reloj_escucha.value,
                   app3.reloj_escucha.value[:120])
 
-            app3._reloj_teclas_click()
-            await asyncio.sleep(0.05)
-            check("prueba de botones activa",
-                  view.teclas_llamadas == [True], str(view.teclas_llamadas))
-            check("boton cambia a detener",
-                  app3.reloj_btn_teclas.content == "Detener prueba",
-                  app3.reloj_btn_teclas.content)
+            check("escucha de botones sigue activa antes de las teclas",
+                  view.teclas_llamadas == [True]
+                  and app3.reloj_btn_teclas.content == "Detener prueba",
+                  f"{view.teclas_llamadas} "
+                  f"{app3.reloj_btn_teclas.content}")
             app3._on_reloj_tecla(
                 SimpleNamespace(
                     data=json.dumps(
@@ -824,6 +832,33 @@ def main() -> int:
                   "PLAY_PAUSE" in app3.reloj_teclas.value
                   and "85" in app3.reloj_teclas.value,
                   app3.reloj_teclas.value)
+            llamadas = []
+            original_mic = app3._mic_pressed
+            original_run = app3._run
+            app3._mic_pressed = lambda _e=None: llamadas.append("toggle")
+            app3._run = lambda f: llamadas.append(f)
+            app3._on_reloj_tecla(
+                SimpleNamespace(
+                    data=json.dumps(
+                        {"codigo": 13, "nombre": "PLAY", "accion": "DOWN"}
+                    )
+                )
+            )
+            check("PLAY con accion alternar dictacion llama al micro",
+                  llamadas == ["toggle"], str(llamadas))
+            app3._tecla_accion["PAUSE"] = "detener dictacion"
+            app3._on_reloj_tecla(
+                SimpleNamespace(
+                    data=json.dumps(
+                        {"codigo": 13, "nombre": "PAUSE", "accion": "DOWN"}
+                    )
+                )
+            )
+            check("PAUSE con accion detener dictacion para",
+                  len(llamadas) == 2 and llamadas[1] == app3._stop_listening,
+                  str(llamadas))
+            app3._mic_pressed = original_mic
+            app3._run = original_run
             app3._reloj_teclas_click()
             await asyncio.sleep(0.05)
             check("prueba de botones se detiene",
@@ -1017,6 +1052,118 @@ def main() -> int:
                 check(f"reloj real invocable: {exc}", False)
 
         loop.run_until_complete(run_reloj())
+
+        # --- atajos tecla -> accion: personalizacion y persistencia --- #
+        old_storage = os.environ.get("FLET_APP_STORAGE_DATA")
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["FLET_APP_STORAGE_DATA"] = tmp
+            try:
+                check("atajos por defecto sin archivo",
+                      app_module.cargar_atajos()
+                      == dict(app_module.TECLAS_RELOJ),
+                      str(app_module.cargar_atajos()))
+
+                app_module.guardar_atajos(
+                    {"PLAY": "detener dictacion", "NEXT": "alternar dictacion"}
+                )
+                ruta = app_module.atajos_path()
+                check("atajos guardados en la carpeta del APK",
+                      ruta is not None and ruta.exists(),
+                      str(ruta))
+                leidos = app_module.cargar_atajos()
+                check("atajos leidos del archivo",
+                      leidos.get("PLAY") == "detener dictacion"
+                      and leidos.get("NEXT") == "alternar dictacion"
+                      and leidos.get("PAUSE") == "detener dictacion",
+                      str(leidos))
+
+                # valores basura o claves ajenas se ignoran
+                ruta.write_text(
+                    json.dumps({"PLAY": "volar", "X": "alternar dictacion"}),
+                    encoding="utf-8",
+                )
+                check("atajos invalidos caen al defecto",
+                      app_module.cargar_atajos()
+                      == dict(app_module.TECLAS_RELOJ),
+                      str(app_module.cargar_atajos()))
+                ruta.write_text("{{{", encoding="utf-8")
+                check("atajos rotos no rompen la app",
+                      app_module.cargar_atajos()
+                      == dict(app_module.TECLAS_RELOJ),
+                      str(app_module.cargar_atajos()))
+
+                # la app nueva arranca con lo que el usuario dejo
+                ruta.write_text(
+                    json.dumps({"PLAY": "detener dictacion"}),
+                    encoding="utf-8",
+                )
+                app4 = app_module.EpaScanner(FakePage())
+                check("app nueva hereda los atajos guardados",
+                      app4._tecla_accion.get("PLAY") == "detener dictacion",
+                      str(app4._tecla_accion))
+                dd = app4._tecla_atajo_dd("PLAY")
+                check("selector de tecla refleja el atajo",
+                      dd.value == "detener dictacion"
+                      and list(dd.options) == list(app_module.TECLA_ACCIONES),
+                      f"{dd.value} {list(dd.options)}")
+
+                app4._set_tecla_accion("NEXT", "alternar dictacion")
+                check("cambiar tecla guarda enseguida",
+                      app_module.cargar_atajos().get("NEXT")
+                      == "alternar dictacion",
+                      str(app_module.cargar_atajos()))
+                antes = app4._tecla_accion.get("NEXT")
+                app4._set_tecla_accion("NEXT", "no existe")
+                check("accion desconocida se ignora",
+                      app4._tecla_accion.get("NEXT") == antes,
+                      str(app4._tecla_accion))
+            finally:
+                if old_storage is None:
+                    os.environ.pop("FLET_APP_STORAGE_DATA", None)
+                else:
+                    os.environ["FLET_APP_STORAGE_DATA"] = old_storage
+
+        # --- cerrar el panel con la sesion de teclas a medias --- #
+        class RelojLento(FakeReloj):
+            """teclas() tarda: da tiempo a que el panel se cierre antes."""
+
+            async def teclas(self, activar: bool = True, page=None) -> dict:
+                self._pagina(page)
+                await asyncio.sleep(0.15)
+                self.teclas_llamadas.append(activar)
+                self.teclas_activas = activar
+                return dict(self.teclas_res)
+
+            async def detener(self, page=None) -> dict:
+                # No toca teclas_llamadas: el False debe venir de la
+                # sesion que se abrio a medias, no del cierre normal.
+                self._pagina(page)
+                self.detenidos += 1
+                return {"ok": True}
+
+        page4 = FakePage()
+        app_module.HAS_RELOJ = True
+        app_module.RelojView = RelojLento
+        app5 = app_module.EpaScanner(page4)
+        app5.build()
+
+        async def run_cierre_rapido() -> None:
+            app5._open_reloj()
+            await asyncio.sleep(0.05)
+            vista5 = app5.reloj_view
+            app5._reloj_conectar({"id": "AA:BB:CC:DD:EE:FF", "nombre": "R"})
+            # El panel se cierra mientras teclas(True) sigue en vuelo.
+            await asyncio.sleep(0.05)
+            app5._close_sheet()
+            await asyncio.sleep(0.5)
+            check("cerrar con la sesion a medias la cierra igual",
+                  vista5.teclas_llamadas == [True, False],
+                  str(vista5.teclas_llamadas))
+            check("el estado no queda ocupado",
+                  not app5._reloj_ocupado and not app5._reloj_teclas_on,
+                  f"{app5._reloj_ocupado} {app5._reloj_teclas_on}")
+
+        loop.run_until_complete(run_cierre_rapido())
 
         app_module.HAS_SCANNER = False
         app_module.ScanView = None

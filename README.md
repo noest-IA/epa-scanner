@@ -85,11 +85,21 @@ teléfono y si sus botones se pueden usar desde la app:
 - **Escuchar 15 s**: se vuelve a conectar, se suscribe a todas las
   características con notificación/indicación y muestra en hexadecimal y texto
   lo que el reloj envíe durante esos 15 s.
-- **Probar botones**: abre una sesión multimedia de Android y anota las teclas
+- **Probar botones**: la sesión multimedia de Android que anota las teclas
   multimedia (`PLAY_PAUSE`, `NEXT`, `PREVIOUS`, …) que lleguen al pulsar los
-  botones del reloj. Pausa antes cualquier música que esté sonando en el
-  teléfono. Si no aparece ninguna, el reloj no las reenvía como teclas del
-  sistema.
+  botones del reloj. **Se activa sola al conectar**, así que no hace falta
+  pulsar nada antes de probarlas; el botón solo sirve para detenerla y
+  volver a abrirla. Pausa antes cualquier música que esté sonando en el
+  teléfono. Si no aparece ninguna tecla, el reloj no las reenvía como teclas
+  del sistema.
+- **Dictado con los botones del reloj**: con la sesión de teclas activa, la
+  tecla `PLAY` alterna el micrófono (empieza y detiene la dictación del
+  código) y `PAUSE` detiene la dictación en curso. En el panel hay un
+  selector por tecla (`PLAY`, `PAUSE`, `NEXT`, `PREVIOUS`, `STOP`, `CAMERA`,
+  `HEADSET_HOOK`, `VOLUME_UP`, `VOLUME_DOWN`) para cambiar qué hace cada
+  una: *alternar dictación*, *detener dictación* o *ignorar*. La elección se
+  guarda en el teléfono (`atajos_reloj.json`) y sobrevive a los reinicios
+  de la app. Así el reloj manda el código sin tocar el teléfono.
 - **Probar protocolo** (con el reloj conectado): habla el protocolo de Duofit
   Pro por el servicio `6E400001` (escritura `6E400002`, notificación
   `6E400003`, en los UUID que anuncie el reloj). Lee las características
