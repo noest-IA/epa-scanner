@@ -2088,12 +2088,14 @@ class EpaScanner:
         return ft.Row(
             [self._tecla_atajo_dd(k) for k in TECLAS_RELOJ],
             spacing=6,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            run_spacing=10,
+            wrap=True,
         )
 
     def _tecla_atajo_dd(self, clave: str) -> ft.Dropdown:
         return ft.Dropdown(
             label=clave,
+            width=200,
             options=list(TECLA_ACCIONES),
             value=self._tecla_accion.get(clave, "ignorar"),
             on_select=lambda e, clave=clave: self._set_tecla_accion(
