@@ -17,15 +17,118 @@ android {
     }
 }
 
-// Firma v1 (JAR) + v2: con minSdk 24 Android Gradle Plugin firma solo v2
-// y algunos instaladores de fabricante rechazan el APK con "el paquete no es
-// valido". Se activa v1 en la configuracion de firma de la app antes de que
-// AGP resuelva las variantes.
+// Tras ensamblar el APK release, volver a firmarlo con v1 (JAR) + v2 + v3.
+// Con minSdk 24 Android Gradle Plugin firma solo v2 y algunos instaladores de
+// fabricante rechazan el APK con "el paquete no es valido". Se usa apksigner
+// del Android SDK y un keystore efimero generado con keytool en cada build.
 rootProject.allprojects { p ->
     p.plugins.withId('com.android.application') {
-        p.android.signingConfigs.all { sc ->
-            sc.enableV1Signing = true
-            sc.enableV2Signing = true
+        def root = rootProject
+        def resignTask = root.tasks.findByName('epaResignRelease')
+        if (resignTask == null) {
+            resignTask = root.tasks.register('epaResignRelease') {
+                doLast {
+                    def runCmd = { List<String> cmd ->
+                        def pb = new ProcessBuilder(cmd)
+                        pb.redirectErrorStream(true)
+                        def proc = pb.start()
+                        def out = proc.inputStream.getText('UTF-8')
+                        def code = proc.waitFor()
+                        println out
+                        if (code != 0) {
+                            throw new GradleException("Command failed (${code}): ${cmd.join(' ')}\n${out}")
+                        }
+                    }
+
+                    def flutterRoot = root.projectDir.parentFile
+                    def apks = []
+                    def candidates = [
+                        new File(flutterRoot, 'build/app/outputs/flutter-apk'),
+                        new File(flutterRoot, 'build/app/outputs/apk/release'),
+                        root.file('build/app/outputs/flutter-apk'),
+                        root.file('app/build/outputs/flutter-apk'),
+                    ]
+                    candidates.each { d ->
+                        if (d.isDirectory()) {
+                            apks.addAll(d.listFiles().findAll { it.isFile() && it.name.endsWith('.apk') })
+                        }
+                    }
+                    if (apks.isEmpty()) {
+                        throw new GradleException("No APK found to re-sign in ${candidates}")
+                    }
+
+                    def sdkDir = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+                    if (!sdkDir) {
+                        def lp = root.file('local.properties')
+                        if (lp.exists()) {
+                            lp.eachLine { line ->
+                                if (line.startsWith('sdk.dir=')) {
+                                    sdkDir = line.substring(8).trim()
+                                }
+                            }
+                        }
+                    }
+                    if (!sdkDir) {
+                        throw new GradleException('Android SDK not found (ANDROID_HOME/ANDROID_SDK_ROOT/local.properties)')
+                    }
+                    def btDirs = new File(sdkDir, 'build-tools').listFiles()?.findAll { it.isDirectory() }
+                    if (!btDirs) {
+                        throw new GradleException("No build-tools in ${sdkDir}/build-tools")
+                    }
+                    btDirs.sort { a, b ->
+                        a.name.findAll(/\d+/).collect { it as Integer } <=> b.name.findAll(/\d+/).collect { it as Integer }
+                    }
+                    def apksigner = new File(btDirs.last(), 'apksigner')
+                    if (!apksigner.exists()) {
+                        throw new GradleException("apksigner not found: ${apksigner}")
+                    }
+
+                    def keytool = new File(System.getProperty('java.home'), 'bin/keytool')
+                    def ks = root.file('build/epa-resign.jks')
+                    if (!ks.exists()) {
+                        ks.parentFile.mkdirs()
+                        runCmd([
+                            keytool.absolutePath, '-genkeypair',
+                            '-keystore', ks.absolutePath,
+                            '-storepass', 'epa-scanner-2026',
+                            '-keypass', 'epa-scanner-2026',
+                            '-alias', 'epa',
+                            '-keyalg', 'RSA',
+                            '-keysize', '2048',
+                            '-validity', '10000',
+                            '-startdate', '2025/01/01 00:00:00',
+                            '-dname', 'CN=Escaner EPA, OU=EPA, O=EPA, L=Caracas, ST=Distrito Capital, C=VE',
+                        ])
+                    }
+
+                    apks.each { apk ->
+                        def tmp = new File(apk.parentFile, apk.name + '.resigned')
+                        runCmd([
+                            apksigner.absolutePath, 'sign',
+                            '--ks', ks.absolutePath,
+                            '--ks-pass', 'pass:epa-scanner-2026',
+                            '--key-pass', 'pass:epa-scanner-2026',
+                            '--ks-key-alias', 'epa',
+                            '--v1-signing-enabled', 'true',
+                            '--v2-signing-enabled', 'true',
+                            '--v3-signing-enabled', 'true',
+                            '--v4-signing-enabled', 'false',
+                            '--in', apk.absolutePath,
+                            '--out', tmp.absolutePath,
+                        ])
+                        if (!tmp.exists()) {
+                            throw new GradleException("apksigner did not produce ${tmp}")
+                        }
+                        if (!apk.delete() || !tmp.renameTo(apk)) {
+                            throw new GradleException("Could not replace ${apk}")
+                        }
+                        runCmd([apksigner.absolutePath, 'verify', '--verbose', '--print-certs', apk.absolutePath])
+                    }
+                }
+            }
+        }
+        p.tasks.matching { it.name == 'assembleRelease' }.configureEach { t ->
+            t.finalizedBy(resignTask)
         }
     }
 }
