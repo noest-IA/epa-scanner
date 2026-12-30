@@ -14,17 +14,22 @@ import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
+import android.media.AudioManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +44,19 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
     private MethodChannel canal;
     private Context contexto;
     private MediaSession sesion;
+    private ContentObserver observadorVolumen;
+    private final Map<Integer, Integer> volumenAnterior = new LinkedHashMap<>();
+
+    // Flujos de audio que se vigilan cuando se prueba la rueda del reloj.
+    // La rueda suele cambiar el volumen multimedia (AVRCP/HID), pero se
+    // anotan tambien timbre, notificaciones, alarma y llamada por si acaso.
+    private static final int[] FLUJOS_VOLUMEN = new int[] {
+            AudioManager.STREAM_MUSIC,
+            AudioManager.STREAM_RING,
+            AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_ALARM,
+            AudioManager.STREAM_VOICE_CALL,
+    };
 
     @Override
     public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
@@ -50,6 +68,7 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
     @Override
     public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
         cerrarSesion();
+        pararVolumen();
         if (canal != null) {
             canal.setMethodCallHandler(null);
             canal = null;
@@ -71,9 +90,202 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
             result.success("ok");
         } else if ("dispositivos".equals(call.method)) {
             listarDispositivos(result);
+        } else if ("perfiles".equals(call.method)) {
+            listarPerfiles(result);
+        } else if ("empezar_volumen".equals(call.method)) {
+            try {
+                result.success(empezarVolumen());
+            } catch (Exception e) {
+                result.error("volumen", e.toString(), null);
+            }
+        } else if ("parar_volumen".equals(call.method)) {
+            pararVolumen();
+            result.success("ok");
         } else {
             result.notImplemented();
         }
+    }
+
+    // Perfiles Bluetooth conectados ahora mismo (GATT, audio, HID, AVRCP...).
+    // Sirve para ver por que via llega la rueda del reloj al telefono.
+    private void listarPerfiles(MethodChannel.Result result) {
+        if (contexto == null) {
+            result.success(new ArrayList<Map<String, Object>>());
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31
+                && contexto.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                        != PackageManager.PERMISSION_GRANTED) {
+            result.error("sin_permiso", "Falta el permiso de dispositivos cercanos", null);
+            return;
+        }
+        BluetoothManager gestor = (BluetoothManager) contexto.getSystemService(Context.BLUETOOTH_SERVICE);
+        if (gestor == null) {
+            result.success(new ArrayList<Map<String, Object>>());
+            return;
+        }
+        int[][] perfiles = new int[][] {
+                {1, "Auriculares (HFP)"},
+                {2, "Audio A2DP"},
+                {4, "HID (control remoto)"},
+                {5, "PAN"},
+                {6, "PBAP"},
+                {7, "GATT"},
+                {8, "GATT servidor"},
+                {9, "MAP"},
+                {10, "SAP"},
+                {11, "A2DP receptor"},
+                {12, "AVRCP control"},
+                {13, "AVRCP destino"},
+                {16, "Auriculares cliente"},
+                {19, "HID dispositivo"},
+                {22, "LE Audio"},
+        };
+        List<Map<String, Object>> salida = new ArrayList<>();
+        for (int[] par : perfiles) {
+            int codigo = par[0];
+            try {
+                List<BluetoothDevice> conectados = gestor.getConnectedDevices(codigo);
+                if (conectados == null) {
+                    continue;
+                }
+                for (BluetoothDevice d : conectados) {
+                    if (d == null) {
+                        continue;
+                    }
+                    Map<String, Object> datos = new HashMap<>();
+                    datos.put("codigo", codigo);
+                    datos.put("perfil", par[1]);
+                    String direccion;
+                    String nombre;
+                    try {
+                        direccion = d.getAddress();
+                    } catch (SecurityException e) {
+                        direccion = "";
+                    }
+                    try {
+                        nombre = d.getName();
+                    } catch (SecurityException e) {
+                        nombre = null;
+                    }
+                    datos.put("direccion", direccion == null ? "" : direccion);
+                    datos.put("nombre", nombre == null ? "" : nombre);
+                    salida.add(datos);
+                }
+            } catch (SecurityException e) {
+                result.error("sin_permiso", "Falta el permiso de dispositivos cercanos", null);
+                return;
+            } catch (Exception ignored) {
+                // Perfil no soportado por este telefono o no accesible.
+            }
+        }
+        result.success(salida);
+    }
+
+    private static String nombreFlujo(int flujo) {
+        switch (flujo) {
+            case AudioManager.STREAM_MUSIC:
+                return "MUSICA";
+            case AudioManager.STREAM_RING:
+                return "TIMBRE";
+            case AudioManager.STREAM_NOTIFICATION:
+                return "NOTIFICACIONES";
+            case AudioManager.STREAM_ALARM:
+                return "ALARMA";
+            case AudioManager.STREAM_VOICE_CALL:
+                return "LLAMADA";
+            default:
+                return "FLUJO_" + flujo;
+        }
+    }
+
+    private String empezarVolumen() {
+        pararVolumen();
+        if (contexto == null) {
+            throw new IllegalStateException("sin contexto");
+        }
+        AudioManager audio = (AudioManager) contexto.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) {
+            throw new IllegalStateException("sin audio");
+        }
+        for (int flujo : FLUJOS_VOLUMEN) {
+            volumenAnterior.put(flujo, audio.getStreamVolume(flujo));
+        }
+        Handler principal = new Handler(Looper.getMainLooper());
+        observadorVolumen = new ContentObserver(principal) {
+            @Override
+            public void onChange(boolean selfChange) {
+                revisarVolumen();
+            }
+
+            @Override
+            public void onChange(boolean selfChange, Uri uri) {
+                revisarVolumen();
+            }
+        };
+        contexto.getContentResolver().registerContentObserver(
+                Settings.System.CONTENT_URI, true, observadorVolumen);
+        int actual = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int maximo = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        return actual + "/" + maximo;
+    }
+
+    private void revisarVolumen() {
+        if (contexto == null || observadorVolumen == null) {
+            return;
+        }
+        AudioManager audio = (AudioManager) contexto.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) {
+            return;
+        }
+        for (int flujo : FLUJOS_VOLUMEN) {
+            Integer ant = volumenAnterior.get(flujo);
+            int nivel;
+            int maximo;
+            try {
+                nivel = audio.getStreamVolume(flujo);
+                maximo = audio.getStreamMaxVolume(flujo);
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (ant == null || ant == nivel) {
+                volumenAnterior.put(flujo, nivel);
+                continue;
+            }
+            volumenAnterior.put(flujo, nivel);
+            final Map<String, Object> datos = new HashMap<>();
+            datos.put("flujo", flujo);
+            datos.put("nombre", nombreFlujo(flujo));
+            datos.put("anterior", ant);
+            datos.put("nivel", nivel);
+            datos.put("maximo", maximo);
+            datos.put("sube", nivel > ant);
+            if (canal != null) {
+                final MethodChannel c = canal;
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            c.invokeMethod("volumen", datos);
+                        } catch (Exception ignored) {
+                            // El motor Flutter ya se cerro.
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    private void pararVolumen() {
+        if (observadorVolumen != null && contexto != null) {
+            try {
+                contexto.getContentResolver().unregisterContentObserver(observadorVolumen);
+            } catch (Exception ignored) {
+                // ya estaba quitado
+            }
+        }
+        observadorVolumen = null;
+        volumenAnterior.clear();
     }
 
     // Dispositivos que el telefono ya conoce: emparejados en Ajustes o con

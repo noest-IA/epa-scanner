@@ -101,9 +101,10 @@ class FakeReloj(ft.Column):
 
     estado_inicial = {"ok": True, "ble": "poweredOn", "plataforma": "android"}
 
-    def __init__(self, on_tecla=None, **kwargs) -> None:
+    def __init__(self, on_tecla=None, on_volumen=None, **kwargs) -> None:
         super().__init__(controls=[], **kwargs)
         self.on_tecla = on_tecla
+        self.on_volumen = on_volumen
         self.estado_res = dict(type(self).estado_inicial)
         self.escanear_res = {
             "ok": True,
@@ -172,6 +173,25 @@ class FakeReloj(ft.Column):
             "error": "",
         }
         self.teclas_res = {"ok": True, "estado": "ok"}
+        self.volumen_res = {"ok": True, "estado": "7/15"}
+        self.perfiles_res = {
+            "ok": True,
+            "perfiles": [
+                {
+                    "codigo": 7,
+                    "perfil": "GATT",
+                    "direccion": "AA:BB:CC:DD:EE:FF",
+                    "nombre": "PRO 11 ULTRA 3 SET",
+                },
+                {
+                    "codigo": 12,
+                    "perfil": "AVRCP control",
+                    "direccion": "12:34:56:78:9A:BC",
+                    "nombre": "Audífonos",
+                },
+            ],
+            "error": "",
+        }
         self.protocolo_res = {
             "ok": True,
             "accion": "diagnostico",
@@ -240,10 +260,13 @@ class FakeReloj(ft.Column):
         self.conectados: list[str] = []
         self.escuchas: list[tuple[str, int]] = []
         self.teclas_llamadas: list[bool] = []
+        self.volumen_llamadas: list[bool] = []
+        self.perfiles_llamadas: int = 0
         self.protocolos: list[tuple[str, str, str]] = []
         self.vinculados: int = 0
         self.detenidos: int = 0
         self.teclas_activas: bool = False
+        self.volumen_activas: bool = False
         self.paginas: list = []
 
     def _pagina(self, page) -> None:
@@ -281,6 +304,18 @@ class FakeReloj(ft.Column):
         self.teclas_activas = activar
         return dict(self.teclas_res)
 
+    async def volumen(self, activar: bool = True, page=None) -> dict:
+        self._pagina(page)
+        self.volumen_llamadas.append(activar)
+        if self.volumen_res.get("ok"):
+            self.volumen_activas = activar
+        return dict(self.volumen_res)
+
+    async def perfiles(self, page=None) -> dict:
+        self._pagina(page)
+        self.perfiles_llamadas += 1
+        return dict(self.perfiles_res)
+
     async def protocolo(
         self,
         device_id: str,
@@ -298,6 +333,9 @@ class FakeReloj(ft.Column):
         if self.teclas_activas:
             self.teclas_llamadas.append(False)
             self.teclas_activas = False
+        if self.volumen_activas:
+            self.volumen_llamadas.append(False)
+            self.volumen_activas = False
         return {"ok": True}
 
 
@@ -870,14 +908,91 @@ def main() -> int:
                   "PLAY_PAUSE" in app3.reloj_teclas.value,
                   app3.reloj_teclas.value)
 
-            # cerrar el panel con la prueba activa la detiene
+            # probar rueda (cambios de volumen del telefono)
+            check("control de volumen recibe el evento",
+                  view.on_volumen == app3._on_reloj_volumen)
+            app3._reloj_volumen_click()
+            await asyncio.sleep(0.05)
+            check("prueba de rueda activa",
+                  view.volumen_llamadas == [True]
+                  and app3._reloj_volumen_on
+                  and app3.reloj_btn_volumen.content == "Detener rueda",
+                  f"{view.volumen_llamadas} {app3.reloj_btn_volumen.content}")
+            check("aviso de volumen inicial",
+                  "Escuchando cambios de volumen" in app3.reloj_volumen.value
+                  and "7/15" in app3.reloj_volumen.value,
+                  app3.reloj_volumen.value)
+            app3._on_reloj_volumen(
+                SimpleNamespace(
+                    data=json.dumps(
+                        {"flujo": 3, "nombre": "MUSICA", "anterior": 7,
+                         "nivel": 8, "maximo": 15, "sube": True}
+                    )
+                )
+            )
+            check("cambio de volumen anotado",
+                  "MUSICA" in app3.reloj_volumen.value
+                  and "7 → 8" in app3.reloj_volumen.value
+                  and "máx 15" in app3.reloj_volumen.value,
+                  app3.reloj_volumen.value)
+            app3._reloj_volumen_click()
+            await asyncio.sleep(0.05)
+            check("prueba de rueda se detiene",
+                  view.volumen_llamadas == [True, False]
+                  and not app3._reloj_volumen_on
+                  and app3.reloj_btn_volumen.content == "Probar rueda",
+                  str(view.volumen_llamadas))
+            check("cambios de volumen se conservan",
+                  "7 → 8" in app3.reloj_volumen.value,
+                  app3.reloj_volumen.value)
+            volumen_ok = view.volumen_res
+            view.volumen_res = {"ok": False, "error": "sin audio"}
+            app3._reloj_volumen_click()
+            await asyncio.sleep(0.05)
+            check("error de volumen en rojo",
+                  "sin audio" in app3.reloj_volumen.value
+                  and app3.reloj_volumen.color == app_module.RED
+                  and not app3.reloj_btn_volumen.disabled,
+                  app3.reloj_volumen.value)
+            view.volumen_res = volumen_ok
+
+            # perfiles Bluetooth conectados
+            app3._reloj_perfiles_click()
+            await asyncio.sleep(0.05)
+            check("perfiles consultados",
+                  view.perfiles_llamadas == 1,
+                  str(view.perfiles_llamadas))
+            check("perfiles del reloj y de otros marcados",
+                  "GATT" in app3.reloj_perfiles.value
+                  and "AVRCP control" in app3.reloj_perfiles.value
+                  and "← reloj" in app3.reloj_perfiles.value
+                  and "Audífonos" in app3.reloj_perfiles.value,
+                  app3.reloj_perfiles.value)
+            perfiles_ok = view.perfiles_res
+            view.perfiles_res = {"ok": False, "error": "sin permiso"}
+            app3._reloj_perfiles_click()
+            await asyncio.sleep(0.05)
+            check("error de perfiles en rojo",
+                  "sin permiso" in app3.reloj_perfiles.value
+                  and app3.reloj_perfiles.color == app_module.RED,
+                  app3.reloj_perfiles.value)
+            view.perfiles_res = perfiles_ok
+
+            # cerrar el panel con las pruebas activas las detiene
             app3._reloj_teclas_click()
+            await asyncio.sleep(0.05)
+            app3._reloj_volumen_click()
             await asyncio.sleep(0.05)
             app3._close_sheet()
             await asyncio.sleep(0.05)
-            check("cerrar el panel detiene la prueba",
-                  view.teclas_llamadas == [True, False, True, False],
-                  str(view.teclas_llamadas))
+            check("cerrar el panel detiene las pruebas",
+                  view.teclas_llamadas == [True, False, True, False]
+                  and view.volumen_llamadas
+                  == [True, False, True, True, False],
+                  f"{view.teclas_llamadas} {view.volumen_llamadas}")
+            check("estado de rueda apagado al cerrar",
+                  not app3._reloj_volumen_on
+                  and app3.reloj_btn_volumen.content == "Probar rueda")
             check("panel del reloj cerrado", len(page3.dialogs) == 0)
 
             # error de escaneo se muestra en rojo
@@ -1024,6 +1139,8 @@ def main() -> int:
                 await real.conectar("AA:BB:CC:DD:EE:FF", pag)
                 await real.escuchar("AA:BB:CC:DD:EE:FF", 15, pag)
                 await real.teclas(True, pag)
+                await real.volumen(True, pag)
+                await real.perfiles(pag)
                 await real.detener(pag)
                 await real.protocolo(
                     "AA:BB:CC:DD:EE:FF", "raw", "DF 00 05", pag
@@ -1031,7 +1148,8 @@ def main() -> int:
                 nombres = [m for _, m, _ in pag.session.llamadas]
                 check("reloj real: metodos por sesion",
                       nombres == ["estado", "escanear", "dispositivos",
-                                  "conectar", "escuchar", "teclas", "detener",
+                                  "conectar", "escuchar", "teclas",
+                                  "volumen", "perfiles", "detener",
                                   "protocolo"],
                       str(nombres))
                 check("reloj real: argumentos completos",
@@ -1041,7 +1159,9 @@ def main() -> int:
                       and pag.session.llamadas[4][2]
                       == {"id": "AA:BB:CC:DD:EE:FF", "segundos": 15}
                       and pag.session.llamadas[5][2] == {"activar": True}
-                      and pag.session.llamadas[7][2]
+                      and pag.session.llamadas[6][2] == {"activar": True}
+                      and pag.session.llamadas[7][2] is None
+                      and pag.session.llamadas[9][2]
                       == {"id": "AA:BB:CC:DD:EE:FF", "accion": "raw",
                           "hex": "DF 00 05"},
                       str(pag.session.llamadas))

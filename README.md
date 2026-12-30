@@ -91,7 +91,20 @@ teléfono y si sus botones se pueden usar desde la app:
   pulsar nada antes de probarlas; el botón solo sirve para detenerla y
   volver a abrirla. Pausa antes cualquier música que esté sonando en el
   teléfono. Si no aparece ninguna tecla, el reloj no las reenvía como teclas
-  del sistema.
+  del sistema. Los cambios de volumen de la rueda no pasan por aquí: se
+  prueban con **Probar rueda**.
+- **Probar rueda**: vigila los cambios de volumen del teléfono (música,
+  timbre, notificaciones, alarma y llamada) mediante un observador de
+  ajustes de Android. Al girar la rueda del reloj, que suele actuar por
+  AVRCP o HID sobre el volumen del sistema, el panel anota cada salto
+  (`#1 · VOLUMEN MUSICA: 7 → 8 (máx 15)`). No necesita conexión GATT con el
+  reloj; si el volumen ya está al máximo, bájalo un poco antes para ver el
+  cambio.
+- **Perfiles Bluetooth**: lista los dispositivos conectados ahora mismo en
+  cada perfil Bluetooth (GATT, audio A2DP, auriculares HFP, AVRCP, HID,
+  …) y marca con `← reloj` los que coinciden con la dirección MAC
+  conectada. Sirve para confirmar si la rueda del reloj llega como HID,
+  AVRCP o por otro perfil.
 - **Dictado con los botones del reloj**: con la sesión de teclas activa, la
   tecla `PLAY` alterna el micrófono (empieza y detiene la dictación del
   código) y `PAUSE` detiene la dictación en curso. En el panel hay un

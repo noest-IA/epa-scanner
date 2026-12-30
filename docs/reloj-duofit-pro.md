@@ -95,3 +95,19 @@ reenvía al teléfono con el nombre legible:
   `PLAY` alterna la dictación (lo mismo que tocar el micrófono) y `PAUSE`
   la detiene. La elección se guarda en `atajos_reloj.json` dentro de la
   carpeta de datos del APK y se vuelve a cargar al arrancar.
+
+## 5. Rueda de volumen y perfiles Bluetooth
+
+La rueda del reloj no genera notificaciones BLE por `6E400003` ni teclas de
+`MediaSession`: Android cambia el volumen multimedia directamente (por AVRCP
+o HID). Para observarla, el plugin nativo registra un `ContentObserver` sobre
+`Settings.System` mientras «Probar rueda» está activo y compara el volumen de
+los flujos de música, timbre, notificaciones, alarma y llamada. Cada cambio se
+emite como evento `volumen` con `nombre`, `anterior`, `nivel`, `maximo` y
+`sube`; el panel lo muestra como `VOLUMEN MUSICA: 7 → 8 (máx 15)`.
+
+«Perfiles Bluetooth» consulta `BluetoothManager.getConnectedDevices` para los
+perfiles clásicos y GATT (HFP, A2DP, AVRCP, HID, GATT, etc.) y devuelve la
+lista de dispositivos conectados; el panel marca con `← reloj` los que
+coinciden con la MAC conectada. Así se ve si la rueda entra por HID, AVRCP o
+por otro perfil.

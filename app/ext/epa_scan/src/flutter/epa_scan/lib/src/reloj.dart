@@ -33,6 +33,7 @@ class _RelojViewState extends State<RelojView> {
       MethodChannel('ve.epascanner.epa_scan/teclas');
 
   bool _teclasActivas = false;
+  bool _volumenActivo = false;
   String _conectado = "";
   // Sube con cada "detener": las tareas en espera (escaneo/escucha) lo miran
   // para salir antes de tiempo y no pisar una operacion nueva.
@@ -54,7 +55,7 @@ class _RelojViewState extends State<RelojView> {
   }
 
   Future<dynamic> _desdeJava(MethodCall call) async {
-    if (call.method == "tecla") {
+    if (call.method == "tecla" || call.method == "volumen") {
       final Map<String, dynamic> datos = <String, dynamic>{};
       final dynamic args = call.arguments;
       if (args is Map) {
@@ -64,7 +65,7 @@ class _RelojViewState extends State<RelojView> {
       }
       try {
         widget.control
-            .triggerEventWithoutSubscribers("tecla", jsonEncode(datos));
+            .triggerEventWithoutSubscribers(call.method, jsonEncode(datos));
       } catch (_) {
         // El panel ya se cerro: no hay a quien avisar.
       }
@@ -114,6 +115,14 @@ class _RelojViewState extends State<RelojView> {
         // Sin plugin (escritorio): nada que parar.
       }
     }
+    if (_volumenActivo) {
+      _volumenActivo = false;
+      try {
+        await _canalTeclas.invokeMethod<String>("parar_volumen");
+      } catch (_) {
+        // Sin plugin (escritorio): nada que parar.
+      }
+    }
     return <String, dynamic>{"ok": true};
   }
 
@@ -151,6 +160,12 @@ class _RelojViewState extends State<RelojView> {
         break;
       case "teclas":
         res = await _teclas(mapa["activar"] == true);
+        break;
+      case "volumen":
+        res = await _volumen(mapa["activar"] == true);
+        break;
+      case "perfiles":
+        res = await _perfiles();
         break;
       case "dispositivos":
         res = await _dispositivos();
@@ -1661,6 +1676,54 @@ class _RelojViewState extends State<RelojView> {
       };
     } catch (error) {
       return <String, dynamic>{"ok": false, "error": _short(error)};
+    }
+  }
+
+  Future<Map<String, dynamic>> _volumen(bool activar) async {
+    try {
+      final String? r = await _canalTeclas.invokeMethod<String>(
+        activar ? "empezar_volumen" : "parar_volumen",
+      );
+      _volumenActivo = activar;
+      return <String, dynamic>{"ok": true, "estado": r ?? ""};
+    } on MissingPluginException {
+      return <String, dynamic>{
+        "ok": false,
+        "error": "Solo disponible en el teléfono (Android)",
+      };
+    } catch (error) {
+      return <String, dynamic>{"ok": false, "error": _short(error)};
+    }
+  }
+
+  Future<Map<String, dynamic>> _perfiles() async {
+    try {
+      final dynamic r = await _canalTeclas.invokeMethod<dynamic>("perfiles");
+      final List<Map<String, dynamic>> lista = <Map<String, dynamic>>[];
+      if (r is List) {
+        for (final dynamic e in r) {
+          if (e is Map) {
+            lista.add(Map<String, dynamic>.from(e));
+          }
+        }
+      }
+      return <String, dynamic>{
+        "ok": true,
+        "perfiles": lista,
+        "error": "",
+      };
+    } on MissingPluginException {
+      return <String, dynamic>{
+        "ok": false,
+        "perfiles": <Map<String, dynamic>>[],
+        "error": "Solo disponible en el teléfono (Android)",
+      };
+    } catch (error) {
+      return <String, dynamic>{
+        "ok": false,
+        "perfiles": <Map<String, dynamic>>[],
+        "error": _short(error),
+      };
     }
   }
 

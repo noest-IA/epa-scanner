@@ -9,8 +9,9 @@ JSON con el texto leido y el formato:
 La deteccion ocurre en el dispositivo: no se envia ninguna imagen a internet.
 
 `RelojView` no dibuja nada: expone al panel Python el Bluetooth del telefono
-(escanear, conectar por direccion, leer GATT, escuchar notificaciones) y la
-sesion multimedia que oye los botones del reloj.
+(escanear, conectar por direccion, leer GATT, escuchar notificaciones), la
+sesion multimedia que oye los botones del reloj, la escucha de cambios de
+volumen (para ver la rueda) y los perfiles Bluetooth conectados.
 """
 
 from typing import Optional
@@ -67,6 +68,7 @@ class RelojView(ft.LayoutControl):
     """
 
     on_tecla: Optional[ft.ControlEventHandler["RelojView"]] = None
+    on_volumen: Optional[ft.ControlEventHandler["RelojView"]] = None
 
     @staticmethod
     def _dict(result) -> dict:
@@ -129,6 +131,17 @@ class RelojView(ft.LayoutControl):
             "teclas", {"activar": bool(activar)}, page=page
         )
         return self._dict(res)
+
+    async def volumen(self, activar: bool = True, page=None) -> dict:
+        """Escucha cambios de volumen del telefono (prueba de la rueda)."""
+        res = await self._llamar(
+            "volumen", {"activar": bool(activar)}, page=page
+        )
+        return self._dict(res)
+
+    async def perfiles(self, page=None) -> dict:
+        """Lista los perfiles Bluetooth conectados ahora mismo."""
+        return self._dict(await self._llamar("perfiles", page=page))
 
     async def protocolo(
         self,

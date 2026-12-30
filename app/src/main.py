@@ -323,6 +323,10 @@ class EpaScanner:
         self.reloj_detalle = ft.Text("", size=10, color=MUTED, selectable=True)
         self.reloj_escucha = ft.Text("", size=10, color=MUTED, selectable=True)
         self.reloj_teclas = ft.Text("", size=10, color=MUTED, selectable=True)
+        self.reloj_volumen = ft.Text("", size=10, color=MUTED, selectable=True)
+        self.reloj_perfiles = ft.Text(
+            "", size=10, color=MUTED, selectable=True
+        )
         self.reloj_protocolo = ft.Text(
             "", size=10, color=MUTED, selectable=True
         )
@@ -350,6 +354,18 @@ class EpaScanner:
             "Probar botones",
             icon=ft.Icons.WATCH,
             on_click=self._reloj_teclas_click,
+            expand=True,
+        )
+        self.reloj_btn_volumen = ft.OutlinedButton(
+            "Probar rueda",
+            icon=ft.Icons.VOLUME_UP,
+            on_click=self._reloj_volumen_click,
+            expand=True,
+        )
+        self.reloj_btn_perfiles = ft.OutlinedButton(
+            "Perfiles Bluetooth",
+            icon=ft.Icons.BLUETOOTH,
+            on_click=self._reloj_perfiles_click,
             expand=True,
         )
         self.reloj_btn_protocolo = ft.OutlinedButton(
@@ -383,6 +399,8 @@ class EpaScanner:
         self._reloj_ocupado = False
         self._reloj_teclas_on = False
         self._reloj_teclas_log: list[str] = []
+        self._reloj_volumen_on = False
+        self._reloj_volumen_log: list[str] = []
         self._reloj_gen = 0
         self._reloj_abierto = False
         self._reloj_protocolo_hex_ultimo = ""
@@ -418,7 +436,10 @@ class EpaScanner:
         if not self._reloj_disponible():
             return None
         try:
-            return RelojView(on_tecla=self._on_reloj_tecla)
+            return RelojView(
+                on_tecla=self._on_reloj_tecla,
+                on_volumen=self._on_reloj_volumen,
+            )
         except Exception:  # noqa: BLE001 - nunca debe tumbar la pantalla
             log.exception("No se pudo crear el diagnóstico del reloj")
             return None
@@ -1272,6 +1293,8 @@ class EpaScanner:
         self._reloj_ocupado = False
         self._reloj_teclas_on = False
         self._reloj_teclas_log = []
+        self._reloj_volumen_on = False
+        self._reloj_volumen_log = []
         self.reloj_estado.value = (
             "Pulsa «Buscar por Bluetooth» con el reloj encendido y cerca."
         )
@@ -1282,6 +1305,10 @@ class EpaScanner:
         self.reloj_escucha.color = MUTED
         self.reloj_teclas.value = ""
         self.reloj_teclas.color = MUTED
+        self.reloj_volumen.value = ""
+        self.reloj_volumen.color = MUTED
+        self.reloj_perfiles.value = ""
+        self.reloj_perfiles.color = MUTED
         self.reloj_protocolo.value = ""
         self.reloj_protocolo.color = MUTED
         self.reloj_protocolo_hex.value = ""
@@ -1293,6 +1320,9 @@ class EpaScanner:
         self.reloj_btn_teclas.disabled = False
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_teclas.content = "Probar botones"
+        self.reloj_btn_volumen.disabled = False
+        self.reloj_btn_volumen.content = "Probar rueda"
+        self.reloj_btn_perfiles.disabled = False
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
         self.reloj_btn_protocolo.content = "Probar protocolo"
@@ -1327,7 +1357,12 @@ class EpaScanner:
                     "comando o se pulsan sus botones). «Probar botones» mira "
                     "si sus botones llegan al teléfono como teclas multimedia "
                     "(pausa antes cualquier música).\n"
-                    "4) Con el reloj conectado, «Probar protocolo» habla el "
+                    "4) «Probar rueda» vigila los cambios de volumen del "
+                    "teléfono: gira la rueda del reloj y verás cada salto "
+                    "(nivel anterior → nuevo). «Perfiles Bluetooth» lista los "
+                    "perfiles conectados (GATT, audio, HID, AVRCP…) para ver "
+                    "por qué vía llega la rueda.\n"
+                    "5) Con el reloj conectado, «Probar protocolo» habla el "
                     "protocolo Duofit Pro (servicio 6E400001, tramas DF/FD): "
                     "pide funciones, vincula, ajusta la hora y pide los "
                     "ajustes. «Enviar trama» manda los bytes hexadecimales "
@@ -1338,6 +1373,10 @@ class EpaScanner:
                 ft.Row([self.reloj_btn_buscar], spacing=8),
                 ft.Row(
                     [self.reloj_btn_escuchar, self.reloj_btn_teclas],
+                    spacing=8,
+                ),
+                ft.Row(
+                    [self.reloj_btn_volumen, self.reloj_btn_perfiles],
                     spacing=8,
                 ),
                 ft.Row(
@@ -1353,7 +1392,9 @@ class EpaScanner:
                 self.reloj_lista,
                 self.reloj_escucha,
                 self.reloj_teclas,
+                self.reloj_volumen,
                 self._tecla_atajos_row(),
+                self.reloj_perfiles,
                 self.reloj_protocolo,
                 self.reloj_detalle,
                 ft.Text(
@@ -1531,13 +1572,19 @@ class EpaScanner:
 
     def _reloj_detener(self) -> None:
         """Al cerrar el panel corta escaneo, conexion y prueba de botones."""
-        if not self._reloj_abierto and not self._reloj_teclas_on:
+        if (
+            not self._reloj_abierto
+            and not self._reloj_teclas_on
+            and not self._reloj_volumen_on
+        ):
             return
         self._reloj_abierto = False
         self._reloj_gen += 1
         self._reloj_ocupado = False
         self._reloj_teclas_on = False
+        self._reloj_volumen_on = False
         self.reloj_btn_teclas.content = "Probar botones"
+        self.reloj_btn_volumen.content = "Probar rueda"
         self.reloj_btn_escuchar.content = "Escuchar 15 s"
         self.reloj_btn_protocolo.content = "Probar protocolo"
         view = self.reloj_view
@@ -1566,6 +1613,8 @@ class EpaScanner:
         self.reloj_btn_buscar.disabled = True
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_volumen.disabled = True
+        self.reloj_btn_perfiles.disabled = True
         self.reloj_btn_dir.disabled = True
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
@@ -1585,6 +1634,8 @@ class EpaScanner:
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_volumen.disabled = False
+        self.reloj_btn_perfiles.disabled = False
         self.reloj_btn_escuchar.disabled = not bool(self._reloj_id)
         self.reloj_btn_protocolo.disabled = not bool(self._reloj_id)
         self.reloj_btn_raw.disabled = not bool(self._reloj_id)
@@ -1666,6 +1717,8 @@ class EpaScanner:
         self.reloj_btn_buscar.disabled = True
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_volumen.disabled = True
+        self.reloj_btn_perfiles.disabled = True
         self.reloj_btn_dir.disabled = True
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
@@ -1690,6 +1743,8 @@ class EpaScanner:
         self._reloj_ocupado = False
         self.reloj_btn_buscar.disabled = False
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_volumen.disabled = False
+        self.reloj_btn_perfiles.disabled = False
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
@@ -1764,6 +1819,8 @@ class EpaScanner:
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_escuchar.content = "Escuchando…"
         self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_volumen.disabled = True
+        self.reloj_btn_perfiles.disabled = True
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
         self.reloj_estado.value = (
@@ -1787,6 +1844,8 @@ class EpaScanner:
         self.reloj_btn_escuchar.disabled = False
         self.reloj_btn_escuchar.content = "Escuchar 15 s"
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_volumen.disabled = False
+        self.reloj_btn_perfiles.disabled = False
         self.reloj_btn_protocolo.disabled = not bool(self._reloj_id)
         self.reloj_btn_raw.disabled = not bool(self._reloj_id)
         if not res.get("ok"):
@@ -1932,6 +1991,8 @@ class EpaScanner:
         self.reloj_btn_dir.disabled = True
         self.reloj_btn_escuchar.disabled = True
         self.reloj_btn_teclas.disabled = True
+        self.reloj_btn_volumen.disabled = True
+        self.reloj_btn_perfiles.disabled = True
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
         self.reloj_btn_protocolo.content = (
@@ -1962,6 +2023,8 @@ class EpaScanner:
         self.reloj_btn_dir.disabled = False
         self.reloj_btn_escuchar.disabled = not bool(self._reloj_id)
         self.reloj_btn_teclas.disabled = False
+        self.reloj_btn_volumen.disabled = False
+        self.reloj_btn_perfiles.disabled = False
         self.reloj_btn_protocolo.disabled = not bool(self._reloj_id)
         self.reloj_btn_raw.disabled = not bool(self._reloj_id)
         self.reloj_btn_protocolo.content = "Probar protocolo"
@@ -2088,14 +2151,12 @@ class EpaScanner:
         return ft.Row(
             [self._tecla_atajo_dd(k) for k in TECLAS_RELOJ],
             spacing=6,
-            run_spacing=10,
-            wrap=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     def _tecla_atajo_dd(self, clave: str) -> ft.Dropdown:
         return ft.Dropdown(
             label=clave,
-            width=200,
             options=list(TECLA_ACCIONES),
             value=self._tecla_accion.get(clave, "ignorar"),
             on_select=lambda e, clave=clave: self._set_tecla_accion(
@@ -2137,6 +2198,166 @@ class EpaScanner:
             self.page.update()
         except Exception:  # noqa: BLE001 - panel cerrado
             pass
+
+    def _reloj_volumen_click(self, _e=None) -> None:
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self._run(
+            lambda: self._reloj_volumen_poner(not self._reloj_volumen_on)
+        )
+
+    async def _reloj_volumen_poner(self, activar: bool) -> None:
+        """Activa o para la escucha de cambios de volumen (rueda)."""
+        view = self.reloj_view
+        if view is None:
+            return
+        if activar == self._reloj_volumen_on:
+            return
+        gen = self._reloj_gen
+        self._reloj_ocupado = True
+        self.reloj_btn_volumen.disabled = True
+        self.reloj_volumen.color = MUTED
+        self.reloj_volumen.value = (
+            "Activando escucha de volumen…"
+            if activar
+            else "Deteniendo prueba…"
+        )
+        self.page.update()
+        try:
+            res = await view.volumen(activar, self.page)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if gen != self._reloj_gen or view is not self.reloj_view:
+            if activar:
+                self._run(lambda: self._parar_volumen(view))
+            return
+        self._reloj_ocupado = False
+        self.reloj_btn_volumen.disabled = False
+        if not res.get("ok"):
+            self.reloj_volumen.color = RED
+            self.reloj_volumen.value = (
+                f"No se pudo: {res.get('error') or 'error'}"
+            )
+            self.page.update()
+            return
+        self._reloj_volumen_on = activar
+        self.reloj_btn_volumen.content = (
+            "Detener rueda" if activar else "Probar rueda"
+        )
+        if activar:
+            self._reloj_volumen_log = []
+            estado = str(res.get("estado") or "").strip()
+            inicial = f" (volumen actual {estado})" if estado else ""
+            self.reloj_volumen.color = MUTED
+            self.reloj_volumen.value = (
+                f"Escuchando cambios de volumen{inicial}… gira la rueda "
+                "del reloj. Si el volumen ya está al máximo, bájalo un "
+                "poco antes para ver el cambio."
+            )
+        else:
+            if not self._reloj_volumen_log:
+                self.reloj_volumen.value = (
+                    "Prueba detenida. No cambió el volumen del teléfono."
+                )
+            else:
+                self.reloj_volumen.value = "\n".join(
+                    self._reloj_volumen_log
+                )
+        self.page.update()
+
+    @staticmethod
+    async def _parar_volumen(view) -> None:
+        """Cierra la escucha de volumen si se abrio y el panel ya cerro."""
+        try:
+            await view.volumen(False, None)
+        except Exception:  # noqa: BLE001 - el panel ya no existe
+            log.debug("No se pudo cerrar la escucha de volumen", exc_info=True)
+
+    def _on_reloj_volumen(self, e) -> None:
+        """Aviso del telefono: cambio el volumen (rueda del reloj)."""
+        datos = getattr(e, "data", None)
+        if isinstance(datos, str):
+            try:
+                datos = json.loads(datos)
+            except ValueError:
+                datos = {}
+        if not isinstance(datos, dict):
+            datos = {}
+        nombre = str(datos.get("nombre") or "VOLUMEN")
+        anterior = datos.get("anterior", "?")
+        nivel = datos.get("nivel", "?")
+        maximo = datos.get("maximo", "?")
+        self._reloj_volumen_log.append(
+            f"#{len(self._reloj_volumen_log) + 1} · VOLUMEN {nombre}: "
+            f"{anterior} → {nivel} (máx {maximo})"
+        )
+        del self._reloj_volumen_log[:-12]
+        if self._reloj_volumen_on:
+            self.reloj_volumen.value = "\n".join(self._reloj_volumen_log)
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001 - panel cerrado
+            pass
+
+    def _reloj_perfiles_click(self, _e=None) -> None:
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self._run(self._reloj_perfiles_async)
+
+    async def _reloj_perfiles_async(self) -> None:
+        """Lista los perfiles Bluetooth conectados del telefono."""
+        view = self.reloj_view
+        if view is None:
+            return
+        gen = self._reloj_gen
+        self._reloj_ocupado = True
+        self.reloj_btn_perfiles.disabled = True
+        self.reloj_perfiles.color = MUTED
+        self.reloj_perfiles.value = "Consultando perfiles Bluetooth…"
+        self.page.update()
+        try:
+            res = await view.perfiles(self.page)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if gen != self._reloj_gen or view is not self.reloj_view:
+            return
+        self._reloj_ocupado = False
+        self.reloj_btn_perfiles.disabled = False
+        if not res.get("ok"):
+            self.reloj_perfiles.color = RED
+            self.reloj_perfiles.value = (
+                f"No se pudo: {res.get('error') or 'error'}"
+            )
+            self.page.update()
+            return
+        perfiles = [
+            p for p in (res.get("perfiles") or []) if isinstance(p, dict)
+        ]
+        if not perfiles:
+            self.reloj_perfiles.color = MUTED
+            self.reloj_perfiles.value = (
+                "No hay perfiles Bluetooth conectados ahora mismo."
+            )
+            self.page.update()
+            return
+        reloj = (self._reloj_id or "").upper()
+        lineas = [f"Perfiles Bluetooth conectados ({len(perfiles)}):"]
+        for p in perfiles:
+            perfil = str(p.get("perfil") or p.get("codigo") or "?")
+            direccion = str(p.get("direccion") or "?")
+            nombre = str(p.get("nombre") or "").strip()
+            etiqueta = f" ({nombre})" if nombre else ""
+            marca = (
+                " ← reloj"
+                if reloj and direccion.upper() == reloj
+                else ""
+            )
+            lineas.append(
+                f"• {perfil} — {direccion}{etiqueta}{marca}"
+            )
+        self.reloj_perfiles.color = MUTED
+        self.reloj_perfiles.value = "\n".join(lineas)
+        self.page.update()
 
     def _show_match(self, m: Match, source: str = "") -> None:
         self._current = m
