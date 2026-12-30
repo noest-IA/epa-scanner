@@ -76,7 +76,16 @@ rootProject.allprojects { p ->
                         throw new GradleException("No build-tools in ${sdkDir}/build-tools")
                     }
                     btDirs.sort { a, b ->
-                        a.name.findAll(/\d+/).collect { it as Integer } <=> b.name.findAll(/\d+/).collect { it as Integer }
+                        def pa = a.name.findAll(/\d+/).collect { it as Integer }
+                        def pb = b.name.findAll(/\d+/).collect { it as Integer }
+                        for (int i = 0; i < Math.max(pa.size(), pb.size()); i++) {
+                            int va = i < pa.size() ? pa[i] : 0
+                            int vb = i < pb.size() ? pb[i] : 0
+                            if (va != vb) {
+                                return va <=> vb
+                            }
+                        }
+                        return 0
                     }
                     def apksigner = new File(btDirs.last(), 'apksigner')
                     if (!apksigner.exists()) {
@@ -84,11 +93,12 @@ rootProject.allprojects { p ->
                     }
 
                     def keytool = new File(System.getProperty('java.home'), 'bin/keytool')
+                    def keytoolCmd = keytool.exists() ? keytool.absolutePath : 'keytool'
                     def ks = root.file('build/epa-resign.jks')
                     if (!ks.exists()) {
                         ks.parentFile.mkdirs()
                         runCmd([
-                            keytool.absolutePath, '-genkeypair',
+                            keytoolCmd, '-genkeypair',
                             '-keystore', ks.absolutePath,
                             '-storepass', 'epa-scanner-2026',
                             '-keypass', 'epa-scanner-2026',
