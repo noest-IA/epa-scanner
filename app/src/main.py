@@ -1218,13 +1218,14 @@ class EpaScanner:
             # que las lecturas largas (GATT, paquetes) se puedan deslizar.
             cuerpo = ft.Container(
                 content=ft.Column(
-                    [content],
+                    [ft.Container(content=content, expand=True, bgcolor=CARD)],
                     scroll=ft.ScrollMode.AUTO,
                     expand=True,
                     horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 ),
                 padding=18,
                 expand=True,
+                bgcolor=CARD,
             )
             sheet = ft.BottomSheet(
                 content=cuerpo,
