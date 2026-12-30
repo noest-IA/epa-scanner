@@ -124,7 +124,7 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
             result.success(new ArrayList<Map<String, Object>>());
             return;
         }
-        int[][] perfiles = new int[][] {
+        Object[][] perfiles = new Object[][] {
                 {1, "Auriculares (HFP)"},
                 {2, "Audio A2DP"},
                 {4, "HID (control remoto)"},
@@ -142,8 +142,9 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
                 {22, "LE Audio"},
         };
         List<Map<String, Object>> salida = new ArrayList<>();
-        for (int[] par : perfiles) {
-            int codigo = par[0];
+        for (Object[] par : perfiles) {
+            int codigo = ((Integer) par[0]).intValue();
+            String nombrePerfil = (String) par[1];
             try {
                 List<BluetoothDevice> conectados = gestor.getConnectedDevices(codigo);
                 if (conectados == null) {
@@ -155,7 +156,7 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
                     }
                     Map<String, Object> datos = new HashMap<>();
                     datos.put("codigo", codigo);
-                    datos.put("perfil", par[1]);
+                    datos.put("perfil", nombrePerfil);
                     String direccion;
                     String nombre;
                     try {
