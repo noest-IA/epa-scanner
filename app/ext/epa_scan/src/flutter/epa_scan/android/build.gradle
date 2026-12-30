@@ -16,3 +16,16 @@ android {
         minSdkVersion 23
     }
 }
+
+// Firma v1 (JAR) + v2: con minSdk 24 Android Gradle Plugin firma solo v2
+// y algunos instaladores de fabricante rechazan el APK con "el paquete no es
+// valido". Se activa v1 en la configuracion de firma de la app antes de que
+// AGP resuelva las variantes.
+rootProject.allprojects { p ->
+    p.plugins.withId('com.android.application') {
+        p.android.signingConfigs.all { sc ->
+            sc.enableV1Signing = true
+            sc.enableV2Signing = true
+        }
+    }
+}

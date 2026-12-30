@@ -26,10 +26,6 @@ permissions = ["camera", "microphone"]
 epa-scan = "ext/epa_scan"
 
 [tool.flet.android]
-# minSdk 23 (Android 6.0+). Con minSdk >= 24 Android Gradle Plugin omite la
-# firma v1 (JAR) y algunos instaladores de fabricante rechazan el APK con
-# "el paquete no es valido"; con 23 se firma con v1 + v2.
-min_sdk_version = 23
 # El plugin del lector de texto referencia por codigo los modelos de chino,
 # japones, coreano y devanagari, pero solo instala el latino (son compileOnly).
 # Sin estas reglas, R8 aborta el build release por esas clases ausentes.
