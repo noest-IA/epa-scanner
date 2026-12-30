@@ -125,21 +125,21 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
             return;
         }
         Object[][] perfiles = new Object[][] {
-                {1, "Auriculares (HFP)"},
-                {2, "Audio A2DP"},
-                {4, "HID (control remoto)"},
-                {5, "PAN"},
-                {6, "PBAP"},
-                {7, "GATT"},
-                {8, "GATT servidor"},
-                {9, "MAP"},
-                {10, "SAP"},
-                {11, "A2DP receptor"},
-                {12, "AVRCP control"},
-                {13, "AVRCP destino"},
-                {16, "Auriculares cliente"},
-                {19, "HID dispositivo"},
-                {22, "LE Audio"},
+                {Integer.valueOf(1), "Auriculares (HFP)"},
+                {Integer.valueOf(2), "Audio A2DP"},
+                {Integer.valueOf(4), "HID (control remoto)"},
+                {Integer.valueOf(5), "PAN"},
+                {Integer.valueOf(6), "PBAP"},
+                {Integer.valueOf(7), "GATT"},
+                {Integer.valueOf(8), "GATT servidor"},
+                {Integer.valueOf(9), "MAP"},
+                {Integer.valueOf(10), "SAP"},
+                {Integer.valueOf(11), "A2DP receptor"},
+                {Integer.valueOf(12), "AVRCP control"},
+                {Integer.valueOf(13), "AVRCP destino"},
+                {Integer.valueOf(16), "Auriculares cliente"},
+                {Integer.valueOf(19), "HID dispositivo"},
+                {Integer.valueOf(22), "LE Audio"},
         };
         List<Map<String, Object>> salida = new ArrayList<>();
         for (Object[] par : perfiles) {
