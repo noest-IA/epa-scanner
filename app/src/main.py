@@ -1218,7 +1218,7 @@ class EpaScanner:
             # que las lecturas largas (GATT, paquetes) se puedan deslizar.
             cuerpo = ft.Container(
                 content=ft.Column(
-                    [ft.Container(content=content, expand=True, bgcolor=CARD)],
+                    [content],
                     scroll=ft.ScrollMode.AUTO,
                     expand=True,
                     horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
@@ -1228,7 +1228,13 @@ class EpaScanner:
                 bgcolor=CARD,
             )
             sheet = ft.BottomSheet(
-                content=cuerpo,
+                content=ft.SafeArea(
+                    content=cuerpo,
+                    avoid_intrusions_top=False,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    avoid_intrusions_bottom=True,
+                ),
                 show_drag_handle=True,
                 bgcolor=CARD,
                 scrollable=True,
@@ -2148,22 +2154,41 @@ class EpaScanner:
             log.debug("No se pudo cerrar la sesion de teclas", exc_info=True)
 
     def _tecla_atajos_row(self) -> ft.Control:
-        """Fila con un selector por tecla: que tecla hace que."""
+        """Selectores por tecla: que tecla hace que (se reparten en filas)."""
         return ft.Row(
-            [self._tecla_atajo_dd(k) for k in TECLAS_RELOJ],
+            [
+                ft.Container(
+                    content=self._tecla_atajo_dd(k),
+                    width=150,
+                )
+                for k in TECLAS_RELOJ
+            ],
             spacing=6,
+            run_spacing=6,
+            wrap=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     def _tecla_atajo_dd(self, clave: str) -> ft.Dropdown:
         return ft.Dropdown(
             label=clave,
-            options=list(TECLA_ACCIONES),
+            options=[
+                ft.DropdownOption(key=accion, text=accion)
+                for accion in TECLA_ACCIONES
+            ],
             value=self._tecla_accion.get(clave, "ignorar"),
             on_select=lambda e, clave=clave: self._set_tecla_accion(
-                clave, e.control.value
+                clave, self._tecla_evento_valor(e)
             ),
         )
+
+    @staticmethod
+    def _tecla_evento_valor(e) -> str:
+        """Valor elegido en el Dropdown (Flet lo manda en data o value)."""
+        valor = getattr(e, "data", None)
+        if not isinstance(valor, str):
+            valor = getattr(getattr(e, "control", None), "value", None)
+        return valor if isinstance(valor, str) else ""
 
     def _set_tecla_accion(self, clave: str, accion: str) -> None:
         valido = accion in TECLA_ACCIONES

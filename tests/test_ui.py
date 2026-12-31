@@ -713,12 +713,16 @@ def main() -> int:
             check("panel del reloj abierto",
                   app3.reloj_panel.visible and len(page3.dialogs) == 1)
             hoja = page3.dialogs[0]
+            cuerpo = hoja.content
+            if isinstance(cuerpo, ft.SafeArea):
+                cuerpo = cuerpo.content
             check("panel del reloj desplazable a pantalla completa",
                   hoja.fullscreen is True
                   and hoja.scrollable is True
-                  and isinstance(hoja.content.content, ft.Column)
-                  and hoja.content.content.scroll == ft.ScrollMode.AUTO
-                  and hoja.content.content.controls == [app3.reloj_panel],
+                  and isinstance(cuerpo, ft.Container)
+                  and isinstance(cuerpo.content, ft.Column)
+                  and cuerpo.content.scroll == ft.ScrollMode.AUTO
+                  and cuerpo.content.controls == [app3.reloj_panel],
                   f"{hoja.fullscreen} {hoja.scrollable}")
             check("vista del reloj reutilizada y fuera del panel",
                   isinstance(app3.reloj_view, FakeReloj)
@@ -1224,8 +1228,19 @@ def main() -> int:
                 dd = app4._tecla_atajo_dd("PLAY")
                 check("selector de tecla refleja el atajo",
                       dd.value == "detener dictacion"
-                      and list(dd.options) == list(app_module.TECLA_ACCIONES),
+                      and [(o.key, o.text) for o in dd.options]
+                      == [(a, a) for a in app_module.TECLA_ACCIONES],
                       f"{dd.value} {list(dd.options)}")
+                hoja_dd = app4._tecla_atajos_row()
+                check("atajos en filas que caben en el telefono",
+                      hoja_dd.wrap is True
+                      and all(
+                          isinstance(c, ft.Container)
+                          and c.width == 150
+                          and isinstance(c.content, ft.Dropdown)
+                          for c in hoja_dd.controls
+                      ),
+                      str(getattr(hoja_dd, "wrap", None)))
 
                 app4._set_tecla_accion("NEXT", "alternar dictacion")
                 check("cambiar tecla guarda enseguida",
