@@ -130,7 +130,7 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final Map<String, Object> salida;
+                Map<String, Object> salida;
                 try {
                     salida = vozDelReloj(duracion);
                 } catch (Throwable e) {
@@ -139,10 +139,11 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
                     error.put("error", "fallo interno: " + e);
                     salida = error;
                 }
+                final Map<String, Object> resultado = salida;
                 new Handler(Looper.getMainLooper()).post(new Runnable() {
                     @Override
                     public void run() {
-                        result.success(salida);
+                        result.success(resultado);
                     }
                 });
             }
