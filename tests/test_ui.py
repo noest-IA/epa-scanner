@@ -192,6 +192,42 @@ class FakeReloj(ft.Column):
             ],
             "error": "",
         }
+        self.voz_res = {
+            "ok": True,
+            "segundos": 5,
+            "perfiles": [
+                {
+                    "codigo": 1,
+                    "perfil": "Auriculares (HFP, manos libres)",
+                    "direccion": "AA:BB:CC:DD:EE:FF",
+                    "nombre": "PRO 11 ULTRA 3 SET",
+                }
+            ],
+            "dispositivo_elegido": {
+                "tipo": 3,
+                "tipo_nombre": "Bluetooth SCO (manos libres HFP)",
+                "nombre": "PRO 11 ULTRA 3 SET",
+                "direccion": "AA:BB:CC:DD:EE:FF",
+                "bluetooth": True,
+            },
+            "dispositivo_ruteado": {
+                "tipo": 3,
+                "tipo_nombre": "Bluetooth SCO (manos libres HFP)",
+                "nombre": "PRO 11 ULTRA 3 SET",
+                "direccion": "AA:BB:CC:DD:EE:FF",
+                "bluetooth": True,
+            },
+            "ruta_bluetooth": True,
+            "metodo": "setCommunicationDevice",
+            "fuente": "VOICE_COMMUNICATION",
+            "muestras": 80000,
+            "bloques": 50,
+            "max_db": -18.5,
+            "prom_db": -38.2,
+            "picos": 14,
+            "voz": True,
+            "error": "",
+        }
         self.protocolo_res = {
             "ok": True,
             "accion": "diagnostico",
@@ -262,6 +298,7 @@ class FakeReloj(ft.Column):
         self.teclas_llamadas: list[bool] = []
         self.volumen_llamadas: list[bool] = []
         self.perfiles_llamadas: int = 0
+        self.voz_llamadas: list[int] = []
         self.protocolos: list[tuple[str, str, str]] = []
         self.vinculados: int = 0
         self.detenidos: int = 0
@@ -315,6 +352,11 @@ class FakeReloj(ft.Column):
         self._pagina(page)
         self.perfiles_llamadas += 1
         return dict(self.perfiles_res)
+
+    async def voz(self, segundos: int = 5, page=None) -> dict:
+        self._pagina(page)
+        self.voz_llamadas.append(segundos)
+        return dict(self.voz_res)
 
     async def protocolo(
         self,
@@ -877,8 +919,24 @@ def main() -> int:
             llamadas = []
             original_mic = app3._mic_pressed
             original_run = app3._run
+            original_stt = app3.stt
             app3._mic_pressed = lambda _e=None: llamadas.append("toggle")
             app3._run = lambda f: llamadas.append(f)
+            app3.stt = FakeStt(said="2432348")
+            check("PLAY por defecto pide dictar codigo",
+                  app3._tecla_accion.get("PLAY") == "dictar codigo",
+                  str(app3._tecla_accion.get("PLAY")))
+            app3._on_reloj_tecla(
+                SimpleNamespace(
+                    data=json.dumps(
+                        {"codigo": 13, "nombre": "PLAY", "accion": "DOWN"}
+                    )
+                )
+            )
+            check("PLAY con accion dictar codigo inicia dictado",
+                  llamadas == [app3._listen], str(llamadas))
+            llamadas.clear()
+            app3._tecla_accion["PLAY"] = "alternar dictacion"
             app3._on_reloj_tecla(
                 SimpleNamespace(
                     data=json.dumps(
@@ -888,6 +946,8 @@ def main() -> int:
             )
             check("PLAY con accion alternar dictacion llama al micro",
                   llamadas == ["toggle"], str(llamadas))
+            llamadas.clear()
+            app3._tecla_accion["PLAY"] = "dictar codigo"
             app3._tecla_accion["PAUSE"] = "detener dictacion"
             app3._on_reloj_tecla(
                 SimpleNamespace(
@@ -897,10 +957,10 @@ def main() -> int:
                 )
             )
             check("PAUSE con accion detener dictacion para",
-                  len(llamadas) == 2 and llamadas[1] == app3._stop_listening,
-                  str(llamadas))
+                  llamadas == [app3._stop_listening], str(llamadas))
             app3._mic_pressed = original_mic
             app3._run = original_run
+            app3.stt = original_stt
             app3._reloj_teclas_click()
             await asyncio.sleep(0.05)
             check("prueba de botones se detiene",
@@ -981,6 +1041,59 @@ def main() -> int:
                   and app3.reloj_perfiles.color == app_module.RED,
                   app3.reloj_perfiles.value)
             view.perfiles_res = perfiles_ok
+
+            # probar el microfono del reloj (Bluetooth HFP/SCO)
+            app3._reloj_voz_click()
+            await asyncio.sleep(0.05)
+            check("prueba de voz llamada con 5 s",
+                  view.voz_llamadas == [5]
+                  and not app3.reloj_btn_voz.disabled,
+                  str(view.voz_llamadas))
+            check("prueba de voz muestra ruta y deteccion",
+                  "Bluetooth SCO" in app3.reloj_voz.value
+                  and "PRO 11 ULTRA 3 SET" in app3.reloj_voz.value
+                  and "Voz detectada: SÍ" in app3.reloj_voz.value
+                  and app3.reloj_voz.color == app_module.GREEN,
+                  app3.reloj_voz.value)
+            voz_ok = view.voz_res
+            view.voz_res = {
+                "ok": True,
+                "perfiles": [],
+                "ruta_bluetooth": False,
+                "dispositivo_ruteado": {
+                    "tipo": 15,
+                    "tipo_nombre": "microfono del telefono",
+                    "nombre": "",
+                    "direccion": "",
+                    "bluetooth": False,
+                },
+                "fuente": "VOICE_COMMUNICATION",
+                "max_db": -20.0,
+                "prom_db": -40.0,
+                "picos": 6,
+                "voz": True,
+                "aviso": "Android envio la grabacion al microfono del telefono",
+                "error": "",
+            }
+            app3._reloj_voz_click()
+            await asyncio.sleep(0.05)
+            check("voz por el telefono se avisa",
+                  "micrófono del teléfono" in app3.reloj_voz.value
+                  and "no con el del reloj" in app3.reloj_voz.value
+                  and app3.reloj_voz.color == app_module.MUTED,
+                  app3.reloj_voz.value)
+            view.voz_res = {
+                "ok": False,
+                "error": "no hay ningun dispositivo manos libres (HFP) conectado",
+            }
+            app3._reloj_voz_click()
+            await asyncio.sleep(0.05)
+            check("error de voz en rojo",
+                  "manos libres (HFP)" in app3.reloj_voz.value
+                  and app3.reloj_voz.color == app_module.RED
+                  and not app3.reloj_btn_voz.disabled,
+                  app3.reloj_voz.value)
+            view.voz_res = voz_ok
 
             # cerrar el panel con las pruebas activas las detiene
             app3._reloj_teclas_click()
@@ -1145,6 +1258,7 @@ def main() -> int:
                 await real.teclas(True, pag)
                 await real.volumen(True, pag)
                 await real.perfiles(pag)
+                await real.voz(5, pag)
                 await real.detener(pag)
                 await real.protocolo(
                     "AA:BB:CC:DD:EE:FF", "raw", "DF 00 05", pag
@@ -1153,7 +1267,7 @@ def main() -> int:
                 check("reloj real: metodos por sesion",
                       nombres == ["estado", "escanear", "dispositivos",
                                   "conectar", "escuchar", "teclas",
-                                  "volumen", "perfiles", "detener",
+                                  "volumen", "perfiles", "voz", "detener",
                                   "protocolo"],
                       str(nombres))
                 check("reloj real: argumentos completos",
@@ -1165,7 +1279,8 @@ def main() -> int:
                       and pag.session.llamadas[5][2] == {"activar": True}
                       and pag.session.llamadas[6][2] == {"activar": True}
                       and pag.session.llamadas[7][2] is None
-                      and pag.session.llamadas[9][2]
+                      and pag.session.llamadas[8][2] == {"segundos": 5}
+                      and pag.session.llamadas[10][2]
                       == {"id": "AA:BB:CC:DD:EE:FF", "accion": "raw",
                           "hex": "DF 00 05"},
                       str(pag.session.llamadas))

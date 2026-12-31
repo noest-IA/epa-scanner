@@ -327,6 +327,7 @@ class EpaScanner:
         self.reloj_perfiles = ft.Text(
             "", size=10, color=MUTED, selectable=True
         )
+        self.reloj_voz = ft.Text("", size=10, color=MUTED, selectable=True)
         self.reloj_protocolo = ft.Text(
             "", size=10, color=MUTED, selectable=True
         )
@@ -366,6 +367,12 @@ class EpaScanner:
             "Perfiles Bluetooth",
             icon=ft.Icons.BLUETOOTH,
             on_click=self._reloj_perfiles_click,
+            expand=True,
+        )
+        self.reloj_btn_voz = ft.OutlinedButton(
+            "Probar voz del reloj",
+            icon=ft.Icons.MIC,
+            on_click=self._reloj_voz_click,
             expand=True,
         )
         self.reloj_btn_protocolo = ft.OutlinedButton(
@@ -1316,6 +1323,8 @@ class EpaScanner:
         self.reloj_volumen.color = MUTED
         self.reloj_perfiles.value = ""
         self.reloj_perfiles.color = MUTED
+        self.reloj_voz.value = ""
+        self.reloj_voz.color = MUTED
         self.reloj_protocolo.value = ""
         self.reloj_protocolo.color = MUTED
         self.reloj_protocolo_hex.value = ""
@@ -1330,6 +1339,8 @@ class EpaScanner:
         self.reloj_btn_volumen.disabled = False
         self.reloj_btn_volumen.content = "Probar rueda"
         self.reloj_btn_perfiles.disabled = False
+        self.reloj_btn_voz.disabled = False
+        self.reloj_btn_voz.content = "Probar voz del reloj"
         self.reloj_btn_protocolo.disabled = True
         self.reloj_btn_raw.disabled = True
         self.reloj_btn_protocolo.content = "Probar protocolo"
@@ -1363,7 +1374,9 @@ class EpaScanner:
                     "solo (algunos relojes solo responden si se les escribe un "
                     "comando o se pulsan sus botones). «Probar botones» mira "
                     "si sus botones llegan al teléfono como teclas multimedia "
-                    "(pausa antes cualquier música).\n"
+                    "(con la música pausada en el teléfono; si la música suena "
+                    "en el propio reloj, sus botones no salen hacia el "
+                    "teléfono).\n"
                     "4) «Probar rueda» vigila los cambios de volumen del "
                     "teléfono: gira la rueda del reloj y verás cada salto "
                     "(nivel anterior → nuevo). «Perfiles Bluetooth» lista los "
@@ -1373,7 +1386,13 @@ class EpaScanner:
                     "protocolo Duofit Pro (servicio 6E400001, tramas DF/FD): "
                     "pide funciones, vincula, ajusta la hora y pide los "
                     "ajustes. «Enviar trama» manda los bytes hexadecimales "
-                    "escritos tal cual, en trozos de 20.",
+                    "escritos tal cual, en trozos de 20.\n"
+                    "6) «Probar voz del reloj» abre el micrófono manos libres "
+                    "(HFP/SCO) si el reloj está conectado como auricular o "
+                    "llamadas, graba 5 s y dice si llega voz y por qué "
+                    "micrófono salió. Habla al reloj durante la prueba; si no "
+                    "hay HFP conectado no se puede usar el micrófono del "
+                    "reloj.",
                     size=11,
                     color=MUTED,
                 ),
@@ -1384,6 +1403,10 @@ class EpaScanner:
                 ),
                 ft.Row(
                     [self.reloj_btn_volumen, self.reloj_btn_perfiles],
+                    spacing=8,
+                ),
+                ft.Row(
+                    [self.reloj_btn_voz],
                     spacing=8,
                 ),
                 ft.Row(
@@ -1402,6 +1425,7 @@ class EpaScanner:
                 self.reloj_volumen,
                 self._tecla_atajos_row(),
                 self.reloj_perfiles,
+                self.reloj_voz,
                 self.reloj_protocolo,
                 self.reloj_detalle,
                 ft.Text(
@@ -2121,9 +2145,10 @@ class EpaScanner:
             self._reloj_teclas_log = []
             self.reloj_teclas.color = MUTED
             self.reloj_teclas.value = (
-                "Escuchando teclas… pulsa los botones del reloj (con música "
-                "sonando en el teléfono o en el reloj). Si no aparece nada, "
-                "sus botones no llegan como teclas multimedia."
+                "Escuchando teclas… pulsa los botones del reloj. Solo llegan "
+                "al teléfono si el reloj las envía como teclas multimedia "
+                "(con la música pausada en el teléfono); si la música suena "
+                "en el propio reloj, sus botones no salen hacia el teléfono."
             )
         else:
             if not self._reloj_teclas_log:
@@ -2393,6 +2418,110 @@ class EpaScanner:
         self.reloj_perfiles.color = MUTED
         self.reloj_perfiles.value = "\n".join(lineas)
         self.page.update()
+
+    def _reloj_voz_click(self, _e=None) -> None:
+        if self.reloj_view is None or self._reloj_ocupado:
+            return
+        self._run(self._reloj_voz_async)
+
+    async def _reloj_voz_async(self) -> None:
+        """Prueba el micrófono del reloj por Bluetooth (HFP/SCO)."""
+        view = self.reloj_view
+        if view is None:
+            return
+        gen = self._reloj_gen
+        self._reloj_ocupado = True
+        self.reloj_btn_voz.disabled = True
+        self.reloj_voz.color = MUTED
+        self.reloj_voz.value = (
+            "Grabando 5 s del micrófono del reloj… habla al reloj ahora. "
+            "Si el reloj no está conectado como manos libres (HFP), avisará."
+        )
+        self.page.update()
+        try:
+            res = await view.voz(5, self.page)
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": str(exc)}
+        if gen != self._reloj_gen or view is not self.reloj_view:
+            return
+        self._reloj_ocupado = False
+        self.reloj_btn_voz.disabled = False
+        self.reloj_voz.value = self._reloj_voz_texto(res)
+        if not res.get("ok"):
+            self.reloj_voz.color = RED
+        elif res.get("voz") and res.get("ruta_bluetooth"):
+            self.reloj_voz.color = GREEN
+        else:
+            self.reloj_voz.color = MUTED
+        self.page.update()
+
+    @staticmethod
+    def _reloj_voz_dispositivo(datos: dict) -> str:
+        partes = [str(datos.get("tipo_nombre") or datos.get("tipo") or "?")]
+        nombre = str(datos.get("nombre") or "").strip()
+        if nombre:
+            partes.append(f'"{nombre}"')
+        direccion = str(datos.get("direccion") or "").strip()
+        if direccion:
+            partes.append(direccion)
+        return " · ".join(partes)
+
+    @classmethod
+    def _reloj_voz_texto(cls, res: dict) -> str:
+        """Resume la prueba de voz: ruta usada, niveles y si llegó voz."""
+        if not isinstance(res, dict):
+            return "No se pudo probar la voz: respuesta inválida."
+        lineas = ["Prueba de voz del reloj (micrófono Bluetooth HFP/SCO):"]
+        perfiles = [
+            p for p in (res.get("perfiles") or []) if isinstance(p, dict)
+        ]
+        if perfiles:
+            resumen = []
+            for p in perfiles:
+                etiqueta = str(p.get("perfil") or "?")
+                nombre = str(p.get("nombre") or "").strip()
+                direccion = str(p.get("direccion") or "").strip()
+                extra = " · ".join(x for x in (nombre, direccion) if x)
+                resumen.append(
+                    f"{etiqueta} ({extra})" if extra else etiqueta
+                )
+            lineas.append("Perfiles de audio conectados: " + "; ".join(resumen))
+        elif res.get("ok"):
+            lineas.append("Perfiles de audio conectados: ninguno")
+        elegido = res.get("dispositivo_elegido")
+        if isinstance(elegido, dict):
+            lineas.append(
+                "Ruta Bluetooth: " + cls._reloj_voz_dispositivo(elegido)
+            )
+        ruteado = res.get("dispositivo_ruteado")
+        if isinstance(ruteado, dict):
+            lineas.append(
+                "Micrófono usado: " + cls._reloj_voz_dispositivo(ruteado)
+            )
+        if res.get("ok"):
+            fuente = str(res.get("fuente") or "?")
+            max_db = res.get("max_db", "?")
+            prom_db = res.get("prom_db", "?")
+            picos = res.get("picos", 0)
+            detectada = "SÍ" if res.get("voz") else "NO"
+            lineas.append(
+                f"Voz detectada: {detectada} · nivel máximo {max_db} dBFS · "
+                f"promedio {prom_db} dBFS · picos {picos} · fuente {fuente}"
+            )
+            if res.get("ruta_bluetooth") is False or (
+                isinstance(ruteado, dict) and not ruteado.get("bluetooth")
+            ):
+                lineas.append(
+                    "Aviso: Android grabó con el micrófono del teléfono, "
+                    "no con el del reloj."
+                )
+            elif res.get("aviso"):
+                lineas.append("Aviso: " + str(res.get("aviso")))
+        else:
+            lineas.append(
+                "No se pudo: " + str(res.get("error") or "error")
+            )
+        return "\n".join(lineas)
 
     def _show_match(self, m: Match, source: str = "") -> None:
         self._current = m

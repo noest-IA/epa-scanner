@@ -15,13 +15,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.KeyEvent;
 
@@ -101,8 +106,472 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
         } else if ("parar_volumen".equals(call.method)) {
             pararVolumen();
             result.success("ok");
+        } else if ("probar_voz".equals(call.method)) {
+            probarVoz(call, result);
         } else {
             result.notImplemented();
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // Prueba del microfono del reloj por Bluetooth clasico (HFP/SCO).
+    // El reloj que reproduce musica o llamadas por si mismo suele exponer su
+    // microfono como auricular manos libres (HFP); Android solo lo entrega a
+    // traves de una ruta de comunicacion (SCO). Se abre esa ruta, se graba
+    // unos segundos con AudioRecord y se mide el nivel para ver si llega voz.
+    // ------------------------------------------------------------------ //
+    private void probarVoz(final MethodCall call, final MethodChannel.Result result) {
+        int segundos = 5;
+        Object arg = call.argument("segundos");
+        if (arg instanceof Number) {
+            segundos = ((Number) arg).intValue();
+        }
+        final int duracion = Math.max(3, Math.min(10, segundos));
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Map<String, Object> salida;
+                try {
+                    salida = vozDelReloj(duracion);
+                } catch (Throwable e) {
+                    Map<String, Object> error = new HashMap<>();
+                    error.put("ok", false);
+                    error.put("error", "fallo interno: " + e);
+                    salida = error;
+                }
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        result.success(salida);
+                    }
+                });
+            }
+        }, "epa-voz-reloj").start();
+    }
+
+    private static String nombreTipoAudio(int tipo) {
+        switch (tipo) {
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE:
+                return "auricular del telefono";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                return "altavoz del telefono";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                return "auriculares con cable";
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                return "auriculares con cable";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                return "Bluetooth SCO (manos libres HFP)";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                return "Bluetooth A2DP (solo salida)";
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+                return "USB";
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+                return "auriculares USB";
+            case AudioDeviceInfo.TYPE_BUILTIN_MIC:
+                return "microfono del telefono";
+            case AudioDeviceInfo.TYPE_TELEPHONY:
+                return "telefonia";
+            case AudioDeviceInfo.TYPE_REMOTE_SUBMIX:
+                return "mezcla remota";
+            case AudioDeviceInfo.TYPE_BLE_HEADSET:
+                return "Bluetooth LE (auriculares)";
+            case AudioDeviceInfo.TYPE_BLE_SPEAKER:
+                return "Bluetooth LE (altavoz)";
+            default:
+                return "tipo " + tipo;
+        }
+    }
+
+    private static boolean esBluetoothAudio(int tipo) {
+        return tipo == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                || tipo == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                || tipo == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || tipo == AudioDeviceInfo.TYPE_BLE_SPEAKER;
+    }
+
+    private static boolean esMicrofonoBluetooth(int tipo) {
+        return tipo == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                || tipo == AudioDeviceInfo.TYPE_BLE_HEADSET;
+    }
+
+    private static Map<String, Object> describirAudio(AudioDeviceInfo d) {
+        Map<String, Object> m = new HashMap<>();
+        int tipo = d.getType();
+        m.put("id", d.getId());
+        m.put("tipo", tipo);
+        m.put("tipo_nombre", nombreTipoAudio(tipo));
+        CharSequence producto = d.getProductName();
+        m.put("nombre", producto == null ? "" : producto.toString());
+        String direccion = "";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                direccion = d.getAddress();
+            } catch (Exception ignored) {
+                direccion = "";
+            }
+        }
+        m.put("direccion", direccion == null ? "" : direccion);
+        m.put("bluetooth", esBluetoothAudio(tipo));
+        return m;
+    }
+
+    private static String resumenLista(List<Map<String, Object>> lista) {
+        if (lista.isEmpty()) {
+            return "ninguno";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> m : lista) {
+            if (sb.length() > 0) {
+                sb.append(", ");
+            }
+            sb.append(m.get("tipo_nombre"));
+            Object nom = m.get("nombre");
+            if (nom != null && !nom.toString().isEmpty()) {
+                sb.append(" (").append(nom).append(")");
+            }
+        }
+        return sb.toString();
+    }
+
+    private Map<String, Object> vozDelReloj(int segundos) {
+        Map<String, Object> res = new HashMap<>();
+        res.put("ok", false);
+        res.put("error", "");
+        res.put("segundos", segundos);
+        if (contexto == null) {
+            res.put("error", "sin contexto");
+            return res;
+        }
+        if (Build.VERSION.SDK_INT >= 23
+                && contexto.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+            res.put("error", "Falta el permiso de microfono: toca el microfono de la app una vez y acepta el permiso");
+            res.put("sin_permiso", true);
+            return res;
+        }
+        AudioManager audio = (AudioManager) contexto.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) {
+            res.put("error", "sin servicio de audio");
+            return res;
+        }
+
+        // Perfiles clasicos de audio conectados (el microfono del reloj va por
+        // HFP; A2DP solo lleva musica hacia el reloj, no voz hacia el telefono).
+        List<Map<String, Object>> perfiles = new ArrayList<>();
+        boolean hfpConectado = false;
+        try {
+            BluetoothManager gestor = (BluetoothManager) contexto.getSystemService(Context.BLUETOOTH_SERVICE);
+            if (gestor != null) {
+                int[] codigos = new int[] { BluetoothProfile.HEADSET, BluetoothProfile.A2DP };
+                for (int codigo : codigos) {
+                    String nombrePerfil = codigo == BluetoothProfile.HEADSET
+                            ? "Auriculares (HFP, manos libres)"
+                            : "Audio A2DP (solo salida)";
+                    try {
+                        List<BluetoothDevice> conectados = gestor.getConnectedDevices(codigo);
+                        if (conectados == null) {
+                            continue;
+                        }
+                        for (BluetoothDevice d : conectados) {
+                            if (d == null) {
+                                continue;
+                            }
+                            Map<String, Object> m = new HashMap<>();
+                            m.put("codigo", codigo);
+                            m.put("perfil", nombrePerfil);
+                            String direccion = "";
+                            String nombre = "";
+                            try {
+                                direccion = d.getAddress();
+                            } catch (SecurityException ignored) {
+                                // sin permiso
+                            }
+                            try {
+                                nombre = d.getName();
+                            } catch (SecurityException ignored) {
+                                // sin permiso
+                            }
+                            m.put("direccion", direccion == null ? "" : direccion);
+                            m.put("nombre", nombre == null ? "" : nombre);
+                            perfiles.add(m);
+                            if (codigo == BluetoothProfile.HEADSET) {
+                                hfpConectado = true;
+                            }
+                        }
+                    } catch (SecurityException ignored) {
+                        // Sin BLUETOOTH_CONNECT: se vera en entradas/eleccion.
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Algun fabricante no expone BluetoothManager.
+        }
+        res.put("perfiles", perfiles);
+
+        // Entradas de audio que ve Android ahora mismo.
+        List<Map<String, Object>> entradas = new ArrayList<>();
+        boolean hayEntradaBt = false;
+        try {
+            for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                Map<String, Object> m = describirAudio(d);
+                entradas.add(m);
+                if (esMicrofonoBluetooth(d.getType())) {
+                    hayEntradaBt = true;
+                }
+            }
+        } catch (Exception ignored) {
+            // Lista vacia.
+        }
+        res.put("entradas", entradas);
+
+        // Dispositivo de comunicacion Bluetooth disponible (Android 12+).
+        AudioDeviceInfo elegido = null;
+        String metodo = "";
+        boolean commPuesto = false;
+        boolean scoIniciado = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices()) {
+                        if (esMicrofonoBluetooth(d.getType())) {
+                            elegido = d;
+                            break;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Sin lista de dispositivos de comunicacion.
+                }
+                if (elegido != null) {
+                    commPuesto = audio.setCommunicationDevice(elegido);
+                    metodo = "setCommunicationDevice";
+                } else {
+                    // Algunos fabricantes solo abren SCO con la API clasica.
+                    try {
+                        audio.startBluetoothSco();
+                        audio.setBluetoothScoOn(true);
+                        scoIniciado = true;
+                    } catch (Exception ignored) {
+                        // SCO no disponible.
+                    }
+                }
+            } else if (hfpConectado || hayEntradaBt) {
+                try {
+                    audio.startBluetoothSco();
+                    audio.setBluetoothScoOn(true);
+                    scoIniciado = true;
+                } catch (Exception ignored) {
+                    // SCO no disponible.
+                }
+            }
+
+            // Esperar a que aparezca la ruta Bluetooth (hasta 4 s).
+            long limite = SystemClock.elapsedRealtime() + 4000;
+            while (SystemClock.elapsedRealtime() < limite) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && elegido == null) {
+                    try {
+                        for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices()) {
+                            if (esMicrofonoBluetooth(d.getType())) {
+                                elegido = d;
+                                commPuesto = audio.setCommunicationDevice(elegido);
+                                metodo = "setCommunicationDevice";
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Reintentar.
+                    }
+                }
+                if (elegido != null && commPuesto) {
+                    break;
+                }
+                if (elegido == null && scoIniciado) {
+                    try {
+                        for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                            if (esMicrofonoBluetooth(d.getType())) {
+                                elegido = d;
+                                metodo = metodo.isEmpty() ? "startBluetoothSco" : metodo;
+                                break;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Reintentar.
+                    }
+                }
+                if (elegido != null) {
+                    break;
+                }
+                SystemClock.sleep(150);
+            }
+        } catch (Exception ignored) {
+            // Se informa mas abajo.
+        }
+
+        res.put("dispositivo_elegido", elegido == null ? null : describirAudio(elegido));
+        res.put("metodo", metodo);
+
+        if (elegido == null && !hfpConectado && !hayEntradaBt) {
+            String aviso = "No se encontro el microfono Bluetooth del reloj: no hay ningun dispositivo manos libres (HFP) conectado al telefono.";
+            if (!entradas.isEmpty()) {
+                aviso += " Entradas de audio disponibles: " + resumenLista(entradas) + ".";
+            }
+            res.put("error", aviso);
+            limpiarRutaVoz(audio, scoIniciado, commPuesto);
+            return res;
+        }
+
+        // Grabar con la fuente de comunicacion (la que usa la ruta SCO/HFP).
+        int minBuf = AudioRecord.getMinBufferSize(
+                16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuf <= 0) {
+            minBuf = 3200;
+        }
+        int bufBytes = Math.max(minBuf * 2, 6400);
+        AudioRecord grabador = null;
+        int fuenteUsada = 0;
+        int[] fuentes = new int[] {
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC,
+        };
+        for (int fuente : fuentes) {
+            try {
+                AudioRecord prueba = new AudioRecord(
+                        fuente, 16000,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufBytes);
+                if (prueba.getState() == AudioRecord.STATE_INITIALIZED) {
+                    grabador = prueba;
+                    fuenteUsada = fuente;
+                    break;
+                }
+                prueba.release();
+            } catch (Exception ignored) {
+                // Probar la siguiente fuente.
+            }
+        }
+        if (grabador == null) {
+            res.put("error", "No se pudo abrir el microfono del telefono (AudioRecord no inicializo).");
+            limpiarRutaVoz(audio, scoIniciado, commPuesto);
+            return res;
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= 23 && elegido != null) {
+                try {
+                    grabador.setPreferredDevice(elegido);
+                } catch (Exception ignored) {
+                    // La ruta de comunicacion ya lo selecciona.
+                }
+            }
+            grabador.startRecording();
+            SystemClock.sleep(150);
+            AudioDeviceInfo ruteado = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    ruteado = grabador.getRoutedDevice();
+                } catch (Exception ignored) {
+                    // Sin informacion de ruta.
+                }
+            }
+            if (ruteado != null) {
+                res.put("dispositivo_ruteado", describirAudio(ruteado));
+            }
+            boolean rutaBluetooth = ruteado != null
+                    ? esMicrofonoBluetooth(ruteado.getType())
+                    : (elegido != null && (commPuesto || scoIniciado));
+            res.put("ruta_bluetooth", rutaBluetooth);
+            int corto = Math.max(800, 1600); // ~0.1 s a 16 kHz
+            short[] buffer = new short[corto];
+            long fin = SystemClock.elapsedRealtime() + segundos * 1000L;
+            long totalMuestras = 0;
+            double sumaCuadrados = 0;
+            double maxDb = -120.0;
+            double mejorRms = 0.0;
+            int picosVoz = 0;
+            int bloques = 0;
+            while (SystemClock.elapsedRealtime() < fin) {
+                int leidos = grabador.read(buffer, 0, buffer.length);
+                if (leidos <= 0) {
+                    if (leidos == AudioRecord.ERROR_INVALID_OPERATION
+                            || leidos == AudioRecord.ERROR_BAD_VALUE) {
+                        break;
+                    }
+                    continue;
+                }
+                double suma = 0.0;
+                for (int i = 0; i < leidos; i++) {
+                    double v = buffer[i];
+                    suma += v * v;
+                }
+                double rms = Math.sqrt(suma / leidos);
+                double db = 20.0 * Math.log10(Math.max(rms, 1.0) / 32768.0);
+                if (db > maxDb) {
+                    maxDb = db;
+                    mejorRms = rms;
+                }
+                if (db >= -45.0) {
+                    picosVoz++;
+                }
+                sumaCuadrados += suma;
+                totalMuestras += leidos;
+                bloques++;
+            }
+            res.put("fuente", fuenteUsada == MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                    ? "VOICE_COMMUNICATION" : "MIC");
+            res.put("muestras", totalMuestras);
+            res.put("bloques", bloques);
+            res.put("max_db", Math.round(maxDb * 10.0) / 10.0);
+            res.put("prom_db", totalMuestras > 0
+                    ? Math.round((20.0 * Math.log10(Math.max(Math.sqrt(sumaCuadrados / totalMuestras), 1.0) / 32768.0)) * 10.0) / 10.0
+                    : -120.0);
+            res.put("picos", picosVoz);
+            boolean hayVoz = picosVoz >= 2 && mejorRms > 1.0;
+            res.put("voz", hayVoz);
+            res.put("ok", true);
+            if (!rutaBluetooth) {
+                res.put("aviso", "Android envio la grabacion al microfono del telefono, no al reloj (no se abrio la ruta Bluetooth SCO/HFP).");
+            } else if (!commPuesto && !hfpConectado && !scoIniciado) {
+                res.put("aviso", "No se pudo activar la ruta Bluetooth; el audio puede venir del microfono del telefono.");
+            }
+        } catch (SecurityException e) {
+            res.put("error", "permiso de microfono denegado");
+            res.put("sin_permiso", true);
+        } catch (Exception e) {
+            res.put("error", "fallo al grabar: " + e);
+        } finally {
+            try {
+                grabador.stop();
+            } catch (Exception ignored) {
+                // no estaba grabando
+            }
+            try {
+                grabador.release();
+            } catch (Exception ignored) {
+                // ya liberado
+            }
+            limpiarRutaVoz(audio, scoIniciado, commPuesto);
+        }
+        return res;
+    }
+
+    private static void limpiarRutaVoz(AudioManager audio, boolean scoIniciado, boolean commPuesto) {
+        if (audio == null) {
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commPuesto) {
+                audio.clearCommunicationDevice();
+            }
+        } catch (Exception ignored) {
+            // ya limpio
+        }
+        try {
+            if (scoIniciado) {
+                audio.stopBluetoothSco();
+                audio.setBluetoothScoOn(false);
+            }
+        } catch (Exception ignored) {
+            // ya detenido
         }
     }
 

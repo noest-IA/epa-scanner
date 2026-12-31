@@ -164,6 +164,9 @@ class _RelojViewState extends State<RelojView> {
       case "volumen":
         res = await _volumen(mapa["activar"] == true);
         break;
+      case "voz":
+        res = await _voz(_entero(mapa["segundos"], 5, 3, 10));
+        break;
       case "perfiles":
         res = await _perfiles();
         break;
@@ -1690,6 +1693,29 @@ class _RelojViewState extends State<RelojView> {
       return <String, dynamic>{
         "ok": false,
         "error": "Solo disponible en el teléfono (Android)",
+      };
+    } catch (error) {
+      return <String, dynamic>{"ok": false, "error": _short(error)};
+    }
+  }
+
+  Future<Map<String, dynamic>> _voz(int segundos) async {
+    try {
+      final dynamic r = await _canalTeclas.invokeMethod<dynamic>(
+        "probar_voz",
+        <String, dynamic>{"segundos": segundos},
+      );
+      if (r is Map) {
+        return Map<String, dynamic>.from(r);
+      }
+      return <String, dynamic>{
+        "ok": false,
+        "error": "respuesta invalida del telefono",
+      };
+    } on MissingPluginException {
+      return <String, dynamic>{
+        "ok": false,
+        "error": "Solo disponible en el telefono (Android)",
       };
     } catch (error) {
       return <String, dynamic>{"ok": false, "error": _short(error)};

@@ -139,6 +139,17 @@ class RelojView(ft.LayoutControl):
         )
         return self._dict(res)
 
+    async def voz(self, segundos: int = 5, page=None) -> dict:
+        """Prueba el microfono del reloj por Bluetooth (HFP/SCO).
+
+        Abre la ruta de comunicacion, graba unos segundos con AudioRecord y
+        devuelve los niveles y si se detecto voz y por que dispositivo salio.
+        """
+        res = await self._llamar(
+            "voz", {"segundos": int(segundos)}, page=page
+        )
+        return self._dict(res)
+
     async def perfiles(self, page=None) -> dict:
         """Lista los perfiles Bluetooth conectados ahora mismo."""
         return self._dict(await self._llamar("perfiles", page=page))
