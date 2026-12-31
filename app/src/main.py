@@ -92,9 +92,9 @@ BADGES = {
 # "nombre", "codigo" y "accion"). Cada tecla puede asignarse una de estas
 # acciones; "alternar dictacion" hace lo mismo que tocar el microfono:
 # si esta escuchando, lo detiene; si no, lo inicia.
-TECLA_ACCIONES = ("alternar dictacion", "detener dictacion", "ignorar")
+TECLA_ACCIONES = ("alternar dictacion", "dictar codigo", "detener dictacion", "ignorar")
 TECLAS_RELOJ = {
-    "PLAY": "alternar dictacion",
+    "PLAY": "dictar codigo",
     "PAUSE": "detener dictacion",
     "NEXT": "ignorar",
     "PREVIOUS": "ignorar",
@@ -2216,6 +2216,15 @@ class EpaScanner:
         if accion == "alternar dictacion":
             # Igual que tocar el microfono: alterna la dictacion.
             self._mic_pressed()
+        elif accion == "dictar codigo":
+            # El reloj pide dictado: activa el microfono del telefono.
+            # El usuario dicta el numero al telefono y la app lo busca.
+            if HAS_VOICE and flet_stt is not None and self.stt is not None:
+                self._run(self._listen)
+            else:
+                self._set_status(
+                    "La voz no está disponible en este teléfono", error=True
+                )
         elif accion == "detener dictacion":
             self._run(self._stop_listening)
         if self._reloj_teclas_on:
