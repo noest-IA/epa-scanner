@@ -861,6 +861,16 @@ def main() -> int:
 
             app3.catalog = Catalog(db)
 
+            # El arranque automatico del dictado se comprueba aparte para que
+            # las conexiones de esta prueba no lancen escuchas en segundo plano.
+            auto_llamadas: list[bool] = []
+
+            async def _auto_falso() -> None:
+                auto_llamadas.append(True)
+
+            original_auto = app3._iniciar_dictado_reloj
+            app3._iniciar_dictado_reloj = _auto_falso
+
             # --- conectar al reloj --------------------------------------- #
             app3._open_reloj()
             await asyncio.sleep(0.05)
@@ -895,8 +905,6 @@ def main() -> int:
                   ))
 
             view = app3.reloj_view
-            # El microfono del reloj no esta como manos libres en esta parte:
-            # evita que conectar dispare solo el dictado continuo.
             view.mic_res = {"ok": True, "reloj": False}
             app3._reloj_buscar()
             await asyncio.sleep(0.05)
@@ -938,6 +946,8 @@ def main() -> int:
             check("escucha de botones activa sola al conectar",
                   view.teclas_llamadas == [True] and view.teclas_activas,
                   str(view.teclas_llamadas))
+            check("conectar el reloj lanza el dictado automatico",
+                  auto_llamadas == [True], str(auto_llamadas))
             check("aviso de conexion con dictado y respuesta",
                   "Conectado" in app3.reloj_estado.value
                   and "PLAY" in app3.reloj_estado.value
@@ -1007,26 +1017,27 @@ def main() -> int:
                   view.mic_llamadas[-1] is False, str(view.mic_llamadas))
             view.mic_res = {"ok": True, "reloj": True}
 
-            # Al conectar con manos libres HFP empieza a dictar solo
+            # Al conectar empieza a dictar solo, igual que si se pulsara el
+            # boton del microfono: con HFP usa el reloj y sin HFP el telefono.
             iniciados = []
             original_listen = app3._listen
 
-            async def _falso_listen(_e=None) -> None:
-                iniciados.append(True)
+            async def _falso_listen(_e=None, *, esperar_reloj=False) -> None:
+                iniciados.append(esperar_reloj)
 
             app3._listen = _falso_listen
-            await app3._iniciar_dictado_reloj()
-            check("conexion con HFP inicia el dictado solo",
-                  iniciados == [True]
-                  and view.mic_llamadas[-2:] == [True, False],
-                  f"{iniciados} {view.mic_llamadas}")
+            app3._iniciar_dictado_reloj = original_auto
             view.mic_res = {"ok": True, "reloj": False}
             await app3._iniciar_dictado_reloj()
-            check("conexion sin HFP no inicia dictado solo",
+            check("conexion inicia el dictado aunque no haya HFP",
                   iniciados == [True], str(iniciados))
+            view.mic_res = {"ok": True, "reloj": True}
+            await app3._iniciar_dictado_reloj()
+            check("conexion con HFP tambien inicia el dictado solo",
+                  iniciados == [True, True], str(iniciados))
             app3._listen = original_listen
-            # Para el resto de conexiones de esta prueba no hay HFP: asi no
-            # lanzan un dictado real en segundo plano.
+            app3._iniciar_dictado_reloj = _auto_falso
+            # Para el resto de conexiones de esta prueba no hay HFP.
             view.mic_res = {"ok": True, "reloj": False}
 
             await app3._hablar("Hola desde el escaner")
@@ -1059,6 +1070,22 @@ def main() -> int:
                   and view.mic_llamadas[-2:] == [True, False]
                   and "reloj" in app3.status.value,
                   f"{dictado_reloj} {view.mic_llamadas} {app3.status.value}")
+
+            # En el arranque automatico se reintenta el manos libres unas veces
+            # antes de caer al microfono del telefono.
+            dictado_reloj.clear()
+            original_mic_reloj = app3._mic_reloj
+            respuestas = [False, True]
+
+            async def _mic_secuencia(activar: bool, esperar: bool = True) -> bool:
+                return respuestas.pop(0) if respuestas else True
+
+            app3._mic_reloj = _mic_secuencia
+            await app3._listen(esperar_reloj=True)
+            check("arranque automatico reintenta el microfono del reloj",
+                  dictado_reloj == [True] and "reloj" in app3.status.value,
+                  f"{dictado_reloj} {app3.status.value}")
+            app3._mic_reloj = original_mic_reloj
             app3._dictar_continuo = original_continuo
             app3.stt = stt_prev
             view.mic_res = {"ok": True, "reloj": False}
@@ -1486,6 +1513,11 @@ def main() -> int:
             vista5 = app5.reloj_view
             # Esta prueba mira la sesion de teclas, no el arranque del dictado.
             vista5.mic_res = {"ok": True, "reloj": False}
+
+            async def _auto_noop() -> None:
+                return None
+
+            app5._iniciar_dictado_reloj = _auto_noop
             app5._reloj_conectar({"id": "AA:BB:CC:DD:EE:FF", "nombre": "R"})
             # El panel se cierra mientras teclas(True) sigue en vuelo.
             await asyncio.sleep(0.05)

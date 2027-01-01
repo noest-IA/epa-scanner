@@ -1015,8 +1015,13 @@ class EpaScanner:
             except Exception as exc:  # noqa: BLE001 - se prueba la otra
                 log.info("No se pudo %s la escucha: %s", accion, exc)
 
-    async def _listen(self, _e=None) -> None:
-        """Dicta el número del artículo con el reconocedor del teléfono."""
+    async def _listen(self, _e=None, *, esperar_reloj: bool = False) -> None:
+        """Dicta el número del artículo con el reconocedor del teléfono.
+
+        Con ``esperar_reloj=True`` (arranque automático al conectar el reloj)
+        se da unos segundos a que Android exponga el manos libres HFP/SCO
+        antes de caer al micrófono del teléfono.
+        """
         if self._listening:
             return
         self._listening = True
@@ -1044,11 +1049,43 @@ class EpaScanner:
             self.mic.bgcolor = RED
             self.mic.tooltip = "Toca para dejar de escuchar"
             por_reloj = await self._mic_reloj(True)
+            if not por_reloj and esperar_reloj and self.reloj_view is not None:
+                for intento in range(3):
+                    if self._stopping:
+                        break
+                    if intento == 0:
+                        self._set_status(
+                            "Reloj conectado. Esperando su micrófono "
+                            "manos libres…"
+                        )
+                        if self._reloj_abierto:
+                            self.reloj_estado.value = (
+                                "Conectado. Esperando el micrófono del reloj "
+                                "(HFP/SCO)…"
+                            )
+                            self.reloj_estado.color = MUTED
+                        self.page.update()
+                    await asyncio.sleep(1.0)
+                    por_reloj = await self._mic_reloj(True)
+                    if por_reloj:
+                        break
             donde = " en el reloj" if por_reloj else ""
             self._set_status(
                 f"Escuchando{donde}… di el número o «código … punto» "
                 "(toca ⏹ para parar)"
             )
+            if esperar_reloj and self._reloj_abierto:
+                if por_reloj:
+                    self.reloj_estado.value = (
+                        "Conectado. Escuchando por el micrófono del reloj… "
+                        "di «código … punto»."
+                    )
+                else:
+                    self.reloj_estado.value = (
+                        "Conectado. Sin manos libres HFP: escuchando por el "
+                        "micrófono del teléfono… di «código … punto»."
+                    )
+                self.reloj_estado.color = MUTED
             self.page.update()
 
             try:
@@ -1158,21 +1195,21 @@ class EpaScanner:
             await self._listen()
 
     async def _iniciar_dictado_reloj(self) -> None:
-        """Tras conectar el reloj, empieza a escuchar si hay manos libres.
+        """Tras conectar el reloj, empieza a dictar sin pulsar el micrófono.
 
-        Si el reloj esta conectado como HFP/SCO, arranca el dictado continuo
-        sin esperar a que el usuario pulse PLAY: solo decir «codigo ... punto».
-        Si no hay HFP, deja el aviso de conexion tal cual y el usuario puede
-        dictar por el telefono con el microfono o con PLAY.
+        Se comporta igual que el botón del micrófono: usa el micrófono del
+        reloj si Android ya expone el manos libres HFP/SCO (con unos reintentos
+        breves porque el perfil tarda en asentarse tras conectar por BLE) y,
+        si no lo hay, dicta por el micrófono del teléfono. La sesión de teclas
+        ya la abre `_reloj_conectar_async`.
         """
         if self._listening or self.reloj_view is None:
             return
-        hay = await self._mic_reloj(True, esperar=False)
-        await self._mic_reloj(False)
-        if hay and not self._listening:
-            # La sesión de teclas ya la abre `_reloj_conectar_async`; no se
-            # vuelve a llamar para no duplicar la apertura de MediaSession.
-            await self._listen()
+        # Pequeña espera para que la conexión BLE/HFP se asiente.
+        await asyncio.sleep(0.8)
+        if self._listening or self.reloj_view is None:
+            return
+        await self._listen(esperar_reloj=True)
 
     async def _hablar(self, texto: str) -> None:
         """Lee la respuesta en voz alta por el altavoz del reloj (SCO)."""

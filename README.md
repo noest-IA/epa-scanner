@@ -86,17 +86,18 @@ en el reloj y en el teléfono**; no hay botones de diagnóstico en el panel:
   `HEADSET_HOOK`, `VOLUME_UP`, `VOLUME_DOWN`) para elegir qué hace cada una
   (*dictar código*, *alternar dictación*, *detener dictación* o *ignorar*).
   La elección se guarda en `atajos_reloj.json`.
-- **Micrófono del reloj (manos libres)**: al conectar el reloj, si está como
-  manos libres Bluetooth (HFP/SCO), la app **empieza a dictar sola** (no hace
-  falta pulsar PLAY) y dirige la captura al micrófono del reloj con
+- **Micrófono del reloj (manos libres)**: **al conectar el reloj la app
+  empieza a dictar sola**, exactamente igual que si se pulsara el botón del
+  micrófono (no hace falta pulsar PLAY ni el micrófono). Si el reloj está como
+  manos libres Bluetooth (HFP/SCO), dirige la captura a su micrófono con
   `AudioManager` (ruta SCO en Android 12+ o `startBluetoothSco` en versiones
-  anteriores, esperando a que Android exponga el dispositivo). Si no hay HFP,
-  usa el micrófono del teléfono como siempre. En modo manos libres el dictado
-  es continuo: la app saluda por voz, escucha códigos uno tras otro (también
-  «código … punto»), libera el reconocedor entre frase y frase para no quedar
-  sorda mientras se habla, se pone **En pausa** al oír «pausa» o «terminar» y
-  se reanuda con «activar». Las palabras clave toleran variantes como
-  «códigos», «código» o «punto final».
+  anteriores, con unos reintentos breves mientras Android expone el
+  dispositivo); si no hay HFP, dicta por el micrófono del teléfono. En modo
+  manos libres el dictado es continuo: la app saluda por voz, escucha códigos
+  uno tras otro (también «código … punto»), libera el reconocedor entre frase
+  y frase para no quedar sorda mientras se habla, se pone **En pausa** al oír
+  «pausa» o «terminar» y se reanuda con «activar». Las palabras clave toleran
+  variantes como «códigos», «código» o «punto final».
 - **Respuesta en el teléfono**: al encontrar el artículo se muestra su ficha
   (como siempre) y se envía una notificación de Android con nombre, precio,
   disponibilidad y código; si no se encuentra, también se avisa.

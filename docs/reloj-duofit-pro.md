@@ -103,8 +103,10 @@ reenvía al teléfono con el nombre legible:
   captura al dispositivo SCO (`setCommunicationDevice` en Android 12+ o
   `startBluetoothSco` en versiones anteriores; si el dispositivo SCO aún no
   aparece, espera hasta 2,5 s a que Android lo exponga). Al conectar el reloj
-  con HFP/SCO activo, la app **inicia el dictado sola** sin esperar a pulsar
-  PLAY. El reconocedor del sistema escucha en modo continuo, se libera entre
+  la app **inicia el dictado sola**, igual que el botón del micrófono: usa el
+  micrófono del reloj si hay HFP/SCO (reintentando unos segundos tras la
+  conexión BLE) y, si no, el del teléfono. No hace falta pulsar PLAY ni el
+  micrófono. El reconocedor del sistema escucha en modo continuo, se libera entre
   frase y frase (`cancel`) para no quedar sorda 8 s, y la app habla por el
   altavoz del reloj (`hablar` con `TextToSpeech` y
   `USAGE_VOICE_COMMUNICATION`). El dictado entiende las palabras clave
