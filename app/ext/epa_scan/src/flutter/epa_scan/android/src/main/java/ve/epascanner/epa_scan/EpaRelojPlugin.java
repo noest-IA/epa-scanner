@@ -100,6 +100,47 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
         actividad = null;
     }
 
+    private static AudioDeviceInfo buscarScoComunicacion(AudioManager audio) {
+        try {
+            for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices()) {
+                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    return d;
+                }
+            }
+        } catch (Exception ignored) {
+            // Algun fabricante no expone la lista.
+        }
+        return null;
+    }
+
+    private boolean hayMicrofonoSco(AudioManager audio) {
+        try {
+            for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+            // Lista vacia.
+        }
+        return false;
+    }
+
+    private boolean hfpConectado() {
+        try {
+            BluetoothManager gestor = (BluetoothManager) contexto.getSystemService(
+                    Context.BLUETOOTH_SERVICE);
+            if (gestor != null) {
+                List<BluetoothDevice> conectados = gestor.getConnectedDevices(
+                        BluetoothProfile.HEADSET);
+                return conectados != null && !conectados.isEmpty();
+            }
+        } catch (Exception ignored) {
+            // Sin permiso o sin BluetoothManager.
+        }
+        return false;
+    }
+
     // Dirige el microfono al manos libres Bluetooth (el reloj) o lo libera.
     @SuppressWarnings("deprecation")
     private boolean micReloj(boolean activar) {
@@ -132,25 +173,45 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
         }
         audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
         if (Build.VERSION.SDK_INT >= 31) {
-            for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices()) {
-                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        && audio.setCommunicationDevice(d)) {
-                    return true;
+            AudioDeviceInfo sco = buscarScoComunicacion(audio);
+            if (sco != null && audio.setCommunicationDevice(sco)) {
+                return true;
+            }
+            // Si aun no aparece como dispositivo de comunicacion, abre SCO a
+            // la manera clasica y espera un momento a que Android lo exponga.
+            if (hfpConectado() || hayMicrofonoSco(audio)) {
+                try {
+                    audio.startBluetoothSco();
+                    audio.setBluetoothScoOn(true);
+                } catch (Exception ignored) {
+                    // SCO no disponible.
+                }
+                long limite = SystemClock.elapsedRealtime() + 2500;
+                while (SystemClock.elapsedRealtime() < limite) {
+                    sco = buscarScoComunicacion(audio);
+                    if (sco != null && audio.setCommunicationDevice(sco)) {
+                        return true;
+                    }
+                    SystemClock.sleep(150);
                 }
             }
         } else {
-            // Android 11 y anteriores: solo si hay un dispositivo SCO conectado.
-            boolean haySco = false;
-            for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
-                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                    haySco = true;
-                    break;
+            // Android 11 y anteriores: se abre SCO si hay un manos libres (HFP)
+            // conectado o ya aparece la entrada SCO, y se espera a la ruta.
+            if (hfpConectado() || hayMicrofonoSco(audio)) {
+                try {
+                    audio.startBluetoothSco();
+                    audio.setBluetoothScoOn(true);
+                } catch (Exception ignored) {
+                    // SCO no disponible.
                 }
-            }
-            if (haySco && audio.isBluetoothScoAvailableOffCall()) {
-                audio.startBluetoothSco();
-                audio.setBluetoothScoOn(true);
-                return true;
+                long limite = SystemClock.elapsedRealtime() + 2500;
+                while (SystemClock.elapsedRealtime() < limite) {
+                    if (hayMicrofonoSco(audio)) {
+                        return true;
+                    }
+                    SystemClock.sleep(150);
+                }
             }
         }
         audio.setMode(AudioManager.MODE_NORMAL);

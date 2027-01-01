@@ -1,6 +1,6 @@
 name: epa_scan
 description: Lector de codigos (barras y numero impreso) y control del reloj Duofit (BLE, HFP/SCO y mensajes) para el escaner de EPA.
-version: 0.10.0
+version: 0.10.1
 publish_to: none
 
 environment:

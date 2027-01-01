@@ -50,6 +50,8 @@ PALABRAS: list[tuple[str, bool, tuple[str, bool, bool, bool]]] = [
     ("codigo un punto dos", False, ("1", False, True, True)),
     ("punto", False, ("", False, False, False)),
     ("dos cuatro tres", False, ("", False, False, False)),
+    ("códigos dos cuatro punto final", False, ("24", False, True, True)),
+    ("puntos", False, ("", False, False, False)),
 ]
 
 

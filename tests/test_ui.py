@@ -437,9 +437,13 @@ class SttFrases:
     """Doble de flet_stt que devuelve una frase distinta en cada escucha."""
     def __init__(self, frases) -> None:
         self.frases = list(frases)
+        self.cancelados = 0
 
     async def recognize_once(self, **_opciones) -> str:
         return self.frases.pop(0) if self.frases else ""
+
+    async def cancel(self) -> None:
+        self.cancelados += 1
 
 
 class FakeStt:
@@ -612,11 +616,12 @@ def main() -> int:
                   app.status.value)
 
             # dictado por palabras clave: «codigo» graba y «punto» busca
-            app.stt = SttFrases([
+            stt_clave = SttFrases([
                 "código",
                 "dos cuatro tres dos tres cuatro ocho",
                 "punto",
             ])
+            app.stt = stt_clave
             app.field.value = ""
             await app._listen()
             check("palabras clave: codigo graba y punto busca",
@@ -625,6 +630,8 @@ def main() -> int:
                   and app._grabando_voz is False,
                   f"{app.field.value} {app.result_meta.value} "
                   f"{app._grabando_voz}")
+            check("palabras clave: libera el reconocedor entre frases",
+                  stt_clave.cancelados >= 3, stt_clave.cancelados)
 
             # en una sola frase: «codigo ... punto»
             app.stt = FakeStt(said="código dos cuatro tres dos tres cuatro ocho punto")
@@ -888,6 +895,9 @@ def main() -> int:
                   ))
 
             view = app3.reloj_view
+            # El microfono del reloj no esta como manos libres en esta parte:
+            # evita que conectar dispare solo el dictado continuo.
+            view.mic_res = {"ok": True, "reloj": False}
             app3._reloj_buscar()
             await asyncio.sleep(0.05)
             check("escaneo pide 12 s", view.escaneos == [12], str(view.escaneos))
@@ -997,6 +1007,28 @@ def main() -> int:
                   view.mic_llamadas[-1] is False, str(view.mic_llamadas))
             view.mic_res = {"ok": True, "reloj": True}
 
+            # Al conectar con manos libres HFP empieza a dictar solo
+            iniciados = []
+            original_listen = app3._listen
+
+            async def _falso_listen(_e=None) -> None:
+                iniciados.append(True)
+
+            app3._listen = _falso_listen
+            await app3._iniciar_dictado_reloj()
+            check("conexion con HFP inicia el dictado solo",
+                  iniciados == [True]
+                  and view.mic_llamadas[-2:] == [True, False],
+                  f"{iniciados} {view.mic_llamadas}")
+            view.mic_res = {"ok": True, "reloj": False}
+            await app3._iniciar_dictado_reloj()
+            check("conexion sin HFP no inicia dictado solo",
+                  iniciados == [True], str(iniciados))
+            app3._listen = original_listen
+            # Para el resto de conexiones de esta prueba no hay HFP: asi no
+            # lanzan un dictado real en segundo plano.
+            view.mic_res = {"ok": True, "reloj": False}
+
             await app3._hablar("Hola desde el escaner")
             check("respuesta leida en voz alta por el reloj",
                   view.hablado[-1] == "Hola desde el escaner",
@@ -1019,6 +1051,7 @@ def main() -> int:
             async def _falso_continuo() -> None:
                 dictado_reloj.append(True)
 
+            view.mic_res = {"ok": True, "reloj": True}
             app3._dictar_continuo = _falso_continuo
             await app3._listen()
             check("_listen dicta por el microfono del reloj",
@@ -1028,6 +1061,7 @@ def main() -> int:
                   f"{dictado_reloj} {view.mic_llamadas} {app3.status.value}")
             app3._dictar_continuo = original_continuo
             app3.stt = stt_prev
+            view.mic_res = {"ok": True, "reloj": False}
 
             # manos libres: pausa/activar, codigo, respuesta hablada y avisos
             class SttGuion:
@@ -1450,6 +1484,8 @@ def main() -> int:
             app5._open_reloj()
             await asyncio.sleep(0.05)
             vista5 = app5.reloj_view
+            # Esta prueba mira la sesion de teclas, no el arranque del dictado.
+            vista5.mic_res = {"ok": True, "reloj": False}
             app5._reloj_conectar({"id": "AA:BB:CC:DD:EE:FF", "nombre": "R"})
             # El panel se cierra mientras teclas(True) sigue en vuelo.
             await asyncio.sleep(0.05)

@@ -32,7 +32,7 @@ Ese número puede llegar de tres formas:
 
 La misma casilla sirve para todo: si lo escrito es un número (o `VE-2432348`) va directo a la ficha; si son letras, abre la **búsqueda de productos** con los resultados en vivo. El botón 🔍 de la cabecera abre ese buscador con lo que haya escrito.
 
-**Dictado por palabras clave**: al dictar (con el micrófono del teléfono o del reloj) se puede decir **«código»** para empezar a grabar y **«punto»** para terminar de grabar y lanzar la búsqueda. Por ejemplo: «código dos cuatro tres dos tres cuatro ocho punto». Los dígitos dichos entre ambas palabras se van acumulando en la casilla aunque el reconocedor los devuelva en frases separadas; el dictado directo de dígitos sin palabras clave sigue funcionando igual que antes. En manos libres, mientras se está grabando no se pausa por silencio y tampoco se busca hasta oír «punto».
+**Dictado por palabras clave**: al dictar (con el micrófono del teléfono o del reloj) se puede decir **«código»** (o «códigos») para empezar a grabar y **«punto»** (o «punto final») para terminar de grabar y lanzar la búsqueda. Por ejemplo: «código dos cuatro tres dos tres cuatro ocho punto». Los dígitos dichos entre ambas palabras se van acumulando en la casilla aunque el reconocedor los devuelva en frases separadas; el dictado directo de dígitos sin palabras clave sigue funcionando igual que antes. En manos libres, mientras se está grabando no se pausa por silencio y tampoco se busca hasta oír «punto».
 
 El número del artículo (`VE-2432348`) va **impreso como texto**, no dentro de un
 código de barras propio: por eso la app lee las dos cosas. Un número leído del
@@ -86,14 +86,17 @@ en el reloj y en el teléfono**; no hay botones de diagnóstico en el panel:
   `HEADSET_HOOK`, `VOLUME_UP`, `VOLUME_DOWN`) para elegir qué hace cada una
   (*dictar código*, *alternar dictación*, *detener dictación* o *ignorar*).
   La elección se guarda en `atajos_reloj.json`.
-- **Micrófono del reloj (manos libres)**: al dictar, si el reloj está
-  conectado como manos libres Bluetooth (HFP/SCO), la app dirige la captura
-  al micrófono del reloj con `AudioManager` (ruta SCO en Android 12+ o
-  `startBluetoothSco` en versiones anteriores). Si no hay HFP, usa el
-  micrófono del teléfono como siempre. En modo manos libres el dictado es
-  continuo: la app saluda por voz, escucha códigos uno tras otro (también
-  «código … punto»), se pone **En pausa** al oír «pausa» o «terminar» y se
-  reanuda con «activar».
+- **Micrófono del reloj (manos libres)**: al conectar el reloj, si está como
+  manos libres Bluetooth (HFP/SCO), la app **empieza a dictar sola** (no hace
+  falta pulsar PLAY) y dirige la captura al micrófono del reloj con
+  `AudioManager` (ruta SCO en Android 12+ o `startBluetoothSco` en versiones
+  anteriores, esperando a que Android exponga el dispositivo). Si no hay HFP,
+  usa el micrófono del teléfono como siempre. En modo manos libres el dictado
+  es continuo: la app saluda por voz, escucha códigos uno tras otro (también
+  «código … punto»), libera el reconocedor entre frase y frase para no quedar
+  sorda mientras se habla, se pone **En pausa** al oír «pausa» o «terminar» y
+  se reanuda con «activar». Las palabras clave toleran variantes como
+  «códigos», «código» o «punto final».
 - **Respuesta en el teléfono**: al encontrar el artículo se muestra su ficha
   (como siempre) y se envía una notificación de Android con nombre, precio,
   disponibilidad y código; si no se encuentra, también se avisa.
@@ -107,7 +110,8 @@ en el reloj y en el teléfono**; no hay botones de diagnóstico en el panel:
   [`docs/reloj-protocolo-mensaje.md`](docs/reloj-protocolo-mensaje.md).
 - **Autoarranque**: si el teléfono ya vinculó el reloj antes, al abrir la app
   (3 s después) comprueba si hay manos libres conectado y, si lo hay, activa
-  las teclas y empieza a dictar solo.
+  las teclas y empieza a dictar solo. Al conectar el reloj desde el panel
+  también se activan las teclas y, si hay HFP/SCO, arranca el dictado.
 
 El reloj solo habla el protocolo propietario Duofit (`6E400001/2/3`, tramas
 `DF`/`FD`); no tiene cámara ni un canal estándar de texto. La vista que habla

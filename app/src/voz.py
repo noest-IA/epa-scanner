@@ -78,6 +78,16 @@ def _tokens(text: str) -> list[str]:
     return re.findall(r"\d+|[a-z]+", text)
 
 
+def _es_inicio(token: str) -> bool:
+    """«codigo», «códigos», «código.»... tal como los entrega el reconocedor."""
+    return token.startswith("codig")
+
+
+def _es_fin(token: str) -> bool:
+    """«punto», «puntos», «punto.»... tal como los entrega el reconocedor."""
+    return token.startswith("punt")
+
+
 def dictado_por_palabras(
     text: str, grabando: bool = False
 ) -> tuple[str, bool, bool, bool]:
@@ -96,13 +106,15 @@ def dictado_por_palabras(
     tokens = _tokens(text)
     inicio = 0
     if not grabando:
-        try:
-            inicio = tokens.index(PALABRA_INICIO) + 1
-        except ValueError:
+        for i, t in enumerate(tokens):
+            if _es_inicio(t):
+                inicio = i + 1
+                break
+        else:
             return "", False, False, False
     fin: int | None = None
     for i in range(inicio, len(tokens)):
-        if tokens[i] == PALABRA_FIN:
+        if _es_fin(tokens[i]):
             fin = i
             break
     tramo = tokens[inicio : fin if fin is not None else len(tokens)]

@@ -101,12 +101,17 @@ reenvía al teléfono con el nombre legible:
 - El **micrófono del reloj** se usa como manos libres Bluetooth (HFP/SCO):
   el plugin nativo (`micReloj`) pone `MODE_IN_COMMUNICATION` y dirige la
   captura al dispositivo SCO (`setCommunicationDevice` en Android 12+ o
-  `startBluetoothSco` en versiones anteriores). El reconocedor del sistema
-  escucha en modo continuo y la app habla por el altavoz del reloj
-  (`hablar` con `TextToSpeech` y `USAGE_VOICE_COMMUNICATION`). El dictado
-  entiende las palabras clave «codigo» (empieza a grabar) y «punto» (cierra
-  la grabacion y busca), tanto en manos libres como en el microfono del
-  telefono; los digitos sueltos siguen funcionando sin palabras clave.
+  `startBluetoothSco` en versiones anteriores; si el dispositivo SCO aún no
+  aparece, espera hasta 2,5 s a que Android lo exponga). Al conectar el reloj
+  con HFP/SCO activo, la app **inicia el dictado sola** sin esperar a pulsar
+  PLAY. El reconocedor del sistema escucha en modo continuo, se libera entre
+  frase y frase (`cancel`) para no quedar sorda 8 s, y la app habla por el
+  altavoz del reloj (`hablar` con `TextToSpeech` y
+  `USAGE_VOICE_COMMUNICATION`). El dictado entiende las palabras clave
+  «codigo» (empieza a grabar) y «punto» (cierra la grabacion y busca),
+  aceptando variantes por prefijo («codigos», «punto final»), tanto en manos
+  libres como en el microfono del telefono; los digitos sueltos siguen
+  funcionando sin palabras clave.
 - La **respuesta** se muestra en el teléfono (ficha + notificación Android),
   se lee por voz y se envía al reloj con `messagePush` (comando 2,
   subcomando 18, payload `[13,0,0]+UTF-8` por `6E400002` en trozos de

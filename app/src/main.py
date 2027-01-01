@@ -1152,9 +1152,26 @@ class EpaScanner:
         await asyncio.sleep(3)
         if self.reloj_view is None:
             return
-        if not self._listening and await self._mic_reloj(True):
+        if not self._listening and await self._mic_reloj(True, esperar=False):
             await self._mic_reloj(False)
             await self._reloj_teclas_activas()
+            await self._listen()
+
+    async def _iniciar_dictado_reloj(self) -> None:
+        """Tras conectar el reloj, empieza a escuchar si hay manos libres.
+
+        Si el reloj esta conectado como HFP/SCO, arranca el dictado continuo
+        sin esperar a que el usuario pulse PLAY: solo decir «codigo ... punto».
+        Si no hay HFP, deja el aviso de conexion tal cual y el usuario puede
+        dictar por el telefono con el microfono o con PLAY.
+        """
+        if self._listening or self.reloj_view is None:
+            return
+        hay = await self._mic_reloj(True, esperar=False)
+        await self._mic_reloj(False)
+        if hay and not self._listening:
+            # La sesión de teclas ya la abre `_reloj_conectar_async`; no se
+            # vuelve a llamar para no duplicar la apertura de MediaSession.
             await self._listen()
 
     async def _hablar(self, texto: str) -> None:
@@ -1179,7 +1196,7 @@ class EpaScanner:
         except Exception:  # noqa: BLE001 - el aviso nunca debe tumbar la lectura
             log.exception("No se pudo notificar")
 
-    async def _mic_reloj(self, activar: bool) -> bool:
+    async def _mic_reloj(self, activar: bool, esperar: bool = True) -> bool:
         """Usa (o libera) el microfono del reloj por Bluetooth HFP/SCO."""
         view = self.reloj_view
         if view is None:
@@ -1190,7 +1207,7 @@ class EpaScanner:
             log.exception("No se pudo cambiar el microfono")
             return False
         por_reloj = bool(res.get("ok") and res.get("reloj"))
-        if activar and por_reloj:
+        if activar and por_reloj and esperar:
             await asyncio.sleep(1.2)  # el canal de audio tarda en abrir
         return por_reloj
 
@@ -1212,6 +1229,24 @@ class EpaScanner:
         if self.reloj_view is None or not self._reloj_id:
             return
         self._run(lambda: self._mensaje_reloj(texto))
+
+    async def _soltar_stt(self) -> None:
+        """Libera el reconocedor nativo tras cada escucha.
+
+        `flet-stt` deja la sesion ocupada hasta que vence el temporizador de
+        resultado final (8 s con la configuracion de la app). Sin soltarla,
+        en modo continuo la escucha siguiente fallaba al instante con
+        «recognizer_busy» y se perdian las palabras dichas mientras tanto
+        (p. ej. «codigo» y luego el numero o «punto»).
+        """
+        servicio = self.stt
+        cancelar = getattr(servicio, "cancel", None)
+        if servicio is None or not callable(cancelar):
+            return
+        try:
+            await asyncio.wait_for(cancelar(), timeout=6)
+        except Exception:  # noqa: BLE001 - sin sesion activa o cancel fallo
+            log.debug("No se pudo liberar el reconocedor", exc_info=True)
 
     async def _dictar(self) -> None:
         """Una escucha; solo se reintenta si el fallo es del motor o idioma."""
@@ -1268,6 +1303,10 @@ class EpaScanner:
                     break
                 self._set_status("Sigo escuchando… repite el número")
                 self.page.update()
+            finally:
+                # Suelta la sesion ya: en modo continuo la proxima escucha
+                # arranca de inmediato y no se queda sorda 8 s entre frases.
+                await self._soltar_stt()
 
         self.diag["voz"] = (
             f"oído: {heard!r}" if heard else f"sin resultado ({error})"
@@ -1887,6 +1926,9 @@ class EpaScanner:
         # Los botones del reloj llegan como teclas multimedia: sin abrir la
         # sesion no se oye nada, asi que al conectar ya se activa sola.
         self._run(self._reloj_teclas_activas)
+        # Si el reloj esta como manos libres, empieza a escuchar solo para
+        # que baste decir «codigo ... punto» sin tocar play ni el telefono.
+        self._run(self._iniciar_dictado_reloj)
 
     async def _reloj_teclas_activas(self) -> None:
         """Activa la escucha de botones del reloj.
