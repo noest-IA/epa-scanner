@@ -26,11 +26,13 @@ Ese número puede llegar de tres formas:
 |---|---|---|
 | Cámara (código de barras) | EAN de la etiqueta | el video se analiza con ML Kit **dentro del teléfono** (sin internet) y el resultado se cruza con el catálogo |
 | Cámara (número impreso) | `2432348` escrito en la etiqueta | cada 1,6 s se toma una foto y ML Kit Text Recognition busca números de 6 a 9 cifras; se acepta cuando aparece en dos fotos seguidas |
-| Voz | «dos cuatro tres dos tres cuatro ocho» | el reconocedor del teléfono pasa voz a texto y `voz.py` convierte las palabras en dígitos |
+| Voz | «dos cuatro tres dos tres cuatro ocho» o «código … punto» | el reconocedor del teléfono pasa voz a texto y `voz.py` convierte las palabras en dígitos; con «código» empieza a grabar y con «punto» cierra y busca |
 | Teclado | `2432348` | se busca directo |
 | Buscar por nombre | «taladro», «pintura» | en la misma casilla: si no es un número, sale la lista de artículos (nombre, marca, precio) y se toca el que sea |
 
 La misma casilla sirve para todo: si lo escrito es un número (o `VE-2432348`) va directo a la ficha; si son letras, abre la **búsqueda de productos** con los resultados en vivo. El botón 🔍 de la cabecera abre ese buscador con lo que haya escrito.
+
+**Dictado por palabras clave**: al dictar (con el micrófono del teléfono o del reloj) se puede decir **«código»** para empezar a grabar y **«punto»** para terminar de grabar y lanzar la búsqueda. Por ejemplo: «código dos cuatro tres dos tres cuatro ocho punto». Los dígitos dichos entre ambas palabras se van acumulando en la casilla aunque el reconocedor los devuelva en frases separadas; el dictado directo de dígitos sin palabras clave sigue funcionando igual que antes. En manos libres, mientras se está grabando no se pausa por silencio y tampoco se busca hasta oír «punto».
 
 El número del artículo (`VE-2432348`) va **impreso como texto**, no dentro de un
 código de barras propio: por eso la app lee las dos cosas. Un número leído del
@@ -59,83 +61,60 @@ El botón **▤** de la cabecera abre la pantalla *Datos del catálogo*:
 Ese diagnóstico es lo primero que hay que mirar si la cámara o el micrófono no
 responden en un teléfono concreto: dice exactamente qué pieza falló.
 
-## Reloj Bluetooth (diagnóstico)
+## Reloj Bluetooth: dictado y respuesta
 
-El botón ⌚ de la cabecera (solo en el APK) abre el panel *Reloj Bluetooth*,
-un diagnóstico local (sin internet) para averiguar cómo se conecta el reloj al
-teléfono y si sus botones se pueden usar desde la app:
+El botón ⌚ de la cabecera (solo en el APK) abre el panel *Reloj Bluetooth*.
+La app usa el reloj Duofit Pro (`E69b_d-watch_dfk[ultra]_sstyle1_240x296_doufit
+pro-v1.2`) para **dictar el código por su micrófono** y **recibir la respuesta
+en el reloj y en el teléfono**; no hay botones de diagnóstico en el panel:
 
-- **Buscar por Bluetooth**: escanea 12 s en modo de baja latencia y lista los
-  dispositivos BLE cercanos con su identificador, señal (dBm), servicios
-  anunciados y datos de fabricante. Hay que **cerrar Duofit Pro** (mejor
-  forzando su cierre en Ajustes → Apps) antes de buscar: mientras el reloj está
-  conectado a su app deja de anunciarse por Bluetooth y ningún escáner lo ve.
-  Si aun así no aparece, hay que poner el reloj en modo emparejamiento
-  (desvincular/restablecer) para que vuelva a anunciarse.
-- **Tocar un dispositivo** (o **Conectar por dirección**): se conecta, lee sus
-  servicios y características GATT (UUID y propiedades: `read`, `write`,
-  `notify`…) y los datos estándar legibles (nombre, modelo, firmware,
-  fabricante, batería). El reloj solo admite un cliente Bluetooth a la vez.
-  El campo de dirección MAC acepta `AA:BB:CC:DD:EE:FF`, `AA-BB-…` o 12 dígitos
-  seguidos, y sirve para conectar aunque el reloj no se anuncie en el escaneo.
-- **Dispositivos que ya conoce el teléfono**: el plugin Java lista los equipos
-  emparejados en Ajustes y los que tienen una conexión GATT activa (por
-  ejemplo, el reloj mientras lo usa Duofit Pro); al tocarlos se rellena su
-  dirección y se conecta. Así se obtiene la MAC aunque el reloj no se anuncie.
-- **Escuchar 15 s**: se vuelve a conectar, se suscribe a todas las
-  características con notificación/indicación y muestra en hexadecimal y texto
-  lo que el reloj envíe durante esos 15 s.
-- **Probar botones**: la sesión multimedia de Android que anota las teclas
-  multimedia (`PLAY_PAUSE`, `NEXT`, `PREVIOUS`, …) que lleguen al pulsar los
-  botones del reloj. **Se activa sola al conectar**, así que no hace falta
-  pulsar nada antes de probarlas; el botón solo sirve para detenerla y
-  volver a abrirla. Pausa antes cualquier música que esté sonando en el
-  teléfono. Si no aparece ninguna tecla, el reloj no las reenvía como teclas
-  del sistema. Los cambios de volumen de la rueda no pasan por aquí: se
-  prueban con **Probar rueda**.
-- **Probar rueda**: vigila los cambios de volumen del teléfono (música,
-  timbre, notificaciones, alarma y llamada) mediante un observador de
-  ajustes de Android. Al girar la rueda del reloj, que suele actuar por
-  AVRCP o HID sobre el volumen del sistema, el panel anota cada salto
-  (`#1 · VOLUMEN MUSICA: 7 → 8 (máx 15)`). No necesita conexión GATT con el
-  reloj; si el volumen ya está al máximo, bájalo un poco antes para ver el
-  cambio.
-- **Perfiles Bluetooth**: lista los dispositivos conectados ahora mismo en
-  cada perfil Bluetooth (GATT, audio A2DP, auriculares HFP, AVRCP, HID,
-  …) y marca con `← reloj` los que coinciden con la dirección MAC
-  conectada. Sirve para confirmar si la rueda del reloj llega como HID,
-  AVRCP o por otro perfil.
-- **Dictado con los botones del reloj**: con la sesión de teclas activa, la
-  tecla `PLAY` alterna el micrófono (empieza y detiene la dictación del
-  código) y `PAUSE` detiene la dictación en curso. En el panel hay un
-  selector por tecla (`PLAY`, `PAUSE`, `NEXT`, `PREVIOUS`, `STOP`, `CAMERA`,
-  `HEADSET_HOOK`, `VOLUME_UP`, `VOLUME_DOWN`) para cambiar qué hace cada
-  una: *alternar dictación*, *detener dictación* o *ignorar*. La elección se
-  guarda en el teléfono (`atajos_reloj.json`) y sobrevive a los reinicios
-  de la app. Así el reloj manda el código sin tocar el teléfono.
-- **Probar protocolo** (con el reloj conectado): habla el protocolo de Duofit
-  Pro por el servicio `6E400001` (escritura `6E400002`, notificación
-  `6E400003`, en los UUID que anuncie el reloj). Lee las características
-  estándar `2A27`/`2A26`/`2A28`/`2A25`/`2A19`, se suscribe a las
-  notificaciones y envía tramas `DF` (cabecera `DF`, longitud, suma de
-  control, comando, versión, subcomando, longitud del payload y payload) en
-  trozos de 20 bytes: pide funciones (`25/0`), vincula (`3/0`), ajusta la hora
-  (`2/1`) y pide los ajustes (`9/0`). Las respuestas `DF` se reensamblan y se
-  contestan con el ACK `FD` de 9 bytes; el panel muestra el canal encontrado,
-  las lecturas y las tramas `DF`/`FD` decodificadas.
-- **Enviar trama**: campo y botón para mandar tal cual una trama hexadecimal
-  (por ejemplo `DF 00 05 ...`) por la característica de escritura del canal
-  Duofit, también en trozos de 20 bytes, y ver la respuesta.
+- **Conectar el reloj**: pulsa **Buscar por Bluetooth** (escanea 12 s en modo
+  de baja latencia) y toca el reloj en la lista, o escribe su dirección MAC /
+  toca un dispositivo que ya conoce el teléfono. Hay que **cerrar Duofit Pro**
+  (mejor forzando su cierre en Ajustes → Apps) antes de buscar: mientras el
+  reloj está conectado a su app deja de anunciarse por Bluetooth. El campo de
+  dirección acepta `AA:BB:CC:DD:EE:FF`, `AA-BB-…` o 12 dígitos seguidos.
+  Al conectar se leen los servicios y características GATT (UUID y
+  propiedades) y los datos estándar legibles (nombre, modelo, firmware,
+  fabricante, batería). La MAC del reloj se guarda en el teléfono
+  (`reloj.json`) para las siguientes sesiones.
+- **Botones del reloj**: al conectar se activa sola la sesión multimedia de
+  Android que oye las teclas del reloj (`PLAY_PAUSE`, `NEXT`, `PREVIOUS`, …)
+  y se mantiene activa aunque se cierre el panel. La tecla `PLAY` inicia o
+  detiene el dictado y `PAUSE` lo detiene; en el panel hay un selector por
+  tecla (`PLAY`, `PAUSE`, `NEXT`, `PREVIOUS`, `STOP`, `CAMERA`,
+  `HEADSET_HOOK`, `VOLUME_UP`, `VOLUME_DOWN`) para elegir qué hace cada una
+  (*dictar código*, *alternar dictación*, *detener dictación* o *ignorar*).
+  La elección se guarda en `atajos_reloj.json`.
+- **Micrófono del reloj (manos libres)**: al dictar, si el reloj está
+  conectado como manos libres Bluetooth (HFP/SCO), la app dirige la captura
+  al micrófono del reloj con `AudioManager` (ruta SCO en Android 12+ o
+  `startBluetoothSco` en versiones anteriores). Si no hay HFP, usa el
+  micrófono del teléfono como siempre. En modo manos libres el dictado es
+  continuo: la app saluda por voz, escucha códigos uno tras otro (también
+  «código … punto»), se pone **En pausa** al oír «pausa» o «terminar» y se
+  reanuda con «activar».
+- **Respuesta en el teléfono**: al encontrar el artículo se muestra su ficha
+  (como siempre) y se envía una notificación de Android con nombre, precio,
+  disponibilidad y código; si no se encuentra, también se avisa.
+- **Respuesta en el reloj**: la app lee la respuesta en voz alta por el
+  altavoz del reloj (`TextToSpeech` con audio de comunicación) y además envía
+  un mensaje al reloj con el protocolo propietario Duofit (`messagePush`,
+  comando 2 / subcomando 18 por el servicio `6E400001`, escritura
+  `6E400002` y notificación `6E400003`). El payload es `[13, 0, 0] + texto
+  UTF-8` (máx. 196 bytes) dentro de una trama `DF` en trozos de 20 bytes; el
+  detalle del formato está en
+  [`docs/reloj-protocolo-mensaje.md`](docs/reloj-protocolo-mensaje.md).
+- **Autoarranque**: si el teléfono ya vinculó el reloj antes, al abrir la app
+  (3 s después) comprueba si hay manos libres conectado y, si lo hay, activa
+  las teclas y empieza a dictar solo.
 
-Los avances y errores del panel aparecen justo debajo de los botones, para no
-quedar ocultos tras la lista del GATT. El panel se abre a pantalla completa con
-contenido desplazable, para poder bajar hasta el final de las lecturas largas.
-La vista que habla con el Bluetooth se monta en el overlay de la página (fuera
-del panel emergente), así que abrir, cerrar y reabrir el panel no rompe sus
-llamadas ni la escucha de botones.
-
-Las lecturas largas (GATT y paquetes) se pueden seleccionar y copiar para
-compartirlas.
+El reloj solo habla el protocolo propietario Duofit (`6E400001/2/3`, tramas
+`DF`/`FD`); no tiene cámara ni un canal estándar de texto. La vista que habla
+con el Bluetooth se monta en el overlay de la página (fuera del panel
+emergente), así que abrir, cerrar y reabrir el panel no rompe sus llamadas ni
+la escucha de botones. Las lecturas largas del GATT se pueden seleccionar y
+copiar.
 
 ## Latido en la pantalla principal
 
@@ -177,7 +156,7 @@ epa-scanner/
   app/src/paths.py             base del APK: CSV de assets -> SQLite local
   app/src/voz.py               palabras en español -> dígitos
   app/ext/epa_scan/            extensión Flutter: cámara + ML Kit (barras y texto)
-                               y diagnóstico del reloj BLE (Dart + plugin Android)
+                               y reloj Duofit (BLE + teclas + HFP/SCO + TTS)
   app/pyproject.toml           configuración de `flet build`
   app/src/assets/epa_ve.csv    catálogo empaquetado (2,4 MB)
   tests/                       pruebas sin red ni cámara
@@ -252,8 +231,10 @@ de un segundo.
 |---|---|
 | `CAMERA` | leer el código de barras con ML Kit |
 | `RECORD_AUDIO` | dictar el número del artículo |
-| `BLUETOOTH_SCAN` | buscar dispositivos BLE (diagnóstico del reloj, Android 12+) |
-| `BLUETOOTH_CONNECT` | conectarse y leer el GATT del reloj (Android 12+) |
+| `MODIFY_AUDIO_SETTINGS` | dirigir el micrófono y el altavoz al manos libres del reloj (HFP/SCO) |
+| `POST_NOTIFICATIONS` | mostrar la respuesta como notificación de Android (Android 13+) |
+| `BLUETOOTH_SCAN` | buscar dispositivos BLE (conexión con el reloj, Android 12+) |
+| `BLUETOOTH_CONNECT` | conectarse, leer el GATT y enviar mensajes al reloj (Android 12+) |
 | `ACCESS_FINE_LOCATION` | escaneo BLE en Android 11 y anteriores |
 | `BLUETOOTH` / `BLUETOOTH_ADMIN` | escaneo BLE en Android 11 y anteriores (los aporta `universal_ble` con `maxSdkVersion=30`) |
 
@@ -265,7 +246,7 @@ entradas y lo avisa en pantalla.
 ```powershell
 python tests/test_lookup.py    # motor de resolución
 python tests/test_paths.py     # CSV de assets -> base del APK
-python tests/test_voz.py       # palabras en español -> dígitos
+python tests/test_voz.py       # palabras en español -> dígitos y «código … punto»
 python tests/test_ui.py        # construcción de la UI y flujos
 ```
 
@@ -276,9 +257,11 @@ deduplicación por SKU.
 
 `test_ui` construye todos los controles de Flet (que validan tipos al crearse) y
 ejercita cámara (con un doble de prueba), dictado, panel de resultado, panel
-*Vincular*, buscador de productos, diagnóstico del reloj (escaneo, GATT,
-escucha y botones, con un doble del control nativo y una prueba de las llamadas
-por la sesión de la página) e historial, sin abrir ventana ni usar el teléfono.
+*Vincular*, buscador de productos, reloj Duofit (conexión, GATT, atajos de
+botones, micrófono manos libres, dictado continuo con pausa/activar, TTS,
+notificación y mensaje `messagePush`, con un doble del control nativo y una
+prueba de las llamadas por la sesión de la página) e historial, sin abrir
+ventana ni usar el teléfono.
 
 ## Compatibilidad
 
@@ -290,12 +273,14 @@ por la sesión de la página) e historial, sin abrir ventana ni usar el teléfon
 - **flet-stt 0.3.0**: usa el servicio de voz del sistema. En Android sin datos
   funciona si el idioma español está descargado (Ajustes → Voz → Reconocimiento
   sin conexión).
-- **universal_ble 3.1.0**: Bluetooth LE (escaneo, GATT, notificaciones) para el
-  diagnóstico del reloj. Fijado en 3.1.0 porque 3.1.1+ arrastra `bluez 0.9` →
-  `dbus 0.8`, incompatible con el `battery_plus` de Flet 1.1.4 (`dbus 0.7`).
-  El plugin Java propio (`EpaRelojPlugin`) abre una `MediaSession` en pausa
-  para oír las teclas multimedia de los botones y lista los dispositivos
-  Bluetooth emparejados o con conexión GATT activa en el teléfono.
+- **universal_ble 3.1.0**: Bluetooth LE (escaneo, GATT, notificaciones) para
+  conectar el reloj y enviarle mensajes `messagePush`. Fijado en 3.1.0 porque
+  3.1.1+ arrastra `bluez 0.9` → `dbus 0.8`, incompatible con el `battery_plus`
+  de Flet 1.1.4 (`dbus 0.7`). El plugin Java propio (`EpaRelojPlugin`) abre una
+  `MediaSession` en pausa para oír las teclas multimedia de los botones, lista
+  los dispositivos Bluetooth conocidos, dirige la captura y la voz al manos
+  libres (HFP/SCO), lee la respuesta con `TextToSpeech` y muestra la
+  notificación Android con el resultado.
 
 ## Notas de uso responsable
 

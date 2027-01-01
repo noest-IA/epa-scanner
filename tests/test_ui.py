@@ -173,6 +173,10 @@ class FakeReloj(ft.Column):
             "error": "",
         }
         self.teclas_res = {"ok": True, "estado": "ok"}
+        self.mic_res = {"ok": True, "reloj": True}
+        self.hablar_res = {"ok": True}
+        self.notificar_res = {"ok": True}
+        self.mensaje_res = {"ok": True}
         self.volumen_res = {"ok": True, "estado": "7/15"}
         self.perfiles_res = {
             "ok": True,
@@ -300,8 +304,13 @@ class FakeReloj(ft.Column):
         self.perfiles_llamadas: int = 0
         self.voz_llamadas: list[int] = []
         self.protocolos: list[tuple[str, str, str]] = []
+        self.mic_llamadas: list[bool] = []
+        self.hablado: list[str] = []
+        self.notificados: list[tuple[str, str]] = []
+        self.mensajes: list[tuple[str, str]] = []
         self.vinculados: int = 0
         self.detenidos: int = 0
+        self.cancelados: int = 0
         self.teclas_activas: bool = False
         self.volumen_activas: bool = False
         self.paginas: list = []
@@ -369,6 +378,35 @@ class FakeReloj(ft.Column):
         self.protocolos.append((device_id, accion, datos_hex))
         return dict(self.protocolo_res)
 
+    async def mic(self, activar: bool = True, page=None) -> dict:
+        self._pagina(page)
+        self.mic_llamadas.append(activar)
+        return dict(self.mic_res)
+
+    async def hablar(self, texto: str, page=None) -> dict:
+        self._pagina(page)
+        self.hablado.append(texto)
+        return dict(self.hablar_res)
+
+    async def notificar(
+        self, titulo: str, texto: str, page=None
+    ) -> dict:
+        self._pagina(page)
+        self.notificados.append((titulo, texto))
+        return dict(self.notificar_res)
+
+    async def mensaje(
+        self, device_id: str, texto: str, page=None
+    ) -> dict:
+        self._pagina(page)
+        self.mensajes.append((device_id, texto))
+        return dict(self.mensaje_res)
+
+    async def cancelar(self, page=None) -> dict:
+        self._pagina(page)
+        self.cancelados += 1
+        return {"ok": True}
+
     async def detener(self, page=None) -> dict:
         self._pagina(page)
         self.detenidos += 1
@@ -393,6 +431,15 @@ class SttRoto:
 
     async def has_permission(self) -> bool:
         return True
+
+
+class SttFrases:
+    """Doble de flet_stt que devuelve una frase distinta en cada escucha."""
+    def __init__(self, frases) -> None:
+        self.frases = list(frases)
+
+    async def recognize_once(self, **_opciones) -> str:
+        return self.frases.pop(0) if self.frases else ""
 
 
 class FakeStt:
@@ -563,6 +610,46 @@ def main() -> int:
             await app._listen()
             check("dictado sin resultado avisa", "No se escuchó" in app.status.value,
                   app.status.value)
+
+            # dictado por palabras clave: «codigo» graba y «punto» busca
+            app.stt = SttFrases([
+                "código",
+                "dos cuatro tres dos tres cuatro ocho",
+                "punto",
+            ])
+            app.field.value = ""
+            await app._listen()
+            check("palabras clave: codigo graba y punto busca",
+                  app.field.value == "2432348"
+                  and "VE-2432348" in app.result_meta.value
+                  and app._grabando_voz is False,
+                  f"{app.field.value} {app.result_meta.value} "
+                  f"{app._grabando_voz}")
+
+            # en una sola frase: «codigo ... punto»
+            app.stt = FakeStt(said="código dos cuatro tres dos tres cuatro ocho punto")
+            app.field.value = ""
+            await app._listen()
+            check("palabras clave en una frase",
+                  app.field.value == "2432348"
+                  and "VE-2432348" in app.result_meta.value,
+                  f"{app.field.value} {app.result_meta.value}")
+
+            # sin «punto» no busca todavia; al acabar la escucha no deja colgado
+            app.stt = SttFrases(["codigo 2432348"])
+            app.field.value = ""
+            app._grabando_voz = False
+            app._buffer_voz = ""
+            await app._dictar()
+            check("palabras clave: guarda lo dictado sin buscar",
+                  app.field.value == "2432348"
+                  and app._grabando_voz is True
+                  and app._buffer_voz == "2432348"
+                  and "Grabando código" in app.status.value,
+                  f"{app.field.value} {app._grabando_voz} "
+                  f"{app._buffer_voz} {app.status.value}")
+            app._grabando_voz = False
+            app._buffer_voz = ""
 
             # lo que se va oyendo se muestra sin esperar al final
             app._on_partial(
@@ -735,7 +822,7 @@ def main() -> int:
 
         loop.run_until_complete(run_camera())
 
-        # --- diagnostico del reloj Bluetooth (doble del control nativo) --- #
+        # --- reloj Bluetooth: conexion, dictado y respuesta --- #
         app_module.HAS_SCANNER = False
         app_module.ScanView = None
         app_module.HAS_RELOJ = True
@@ -748,8 +835,26 @@ def main() -> int:
         check("vista del reloj creada y montada en el overlay",
               isinstance(app3.reloj_view, FakeReloj)
               and app3.reloj_view in page3.overlay)
+        check("sin botones de diagnostico en la app",
+              not any(
+                  hasattr(app3, nombre)
+                  for nombre in (
+                      "reloj_btn_escuchar",
+                      "reloj_btn_teclas",
+                      "reloj_btn_protocolo",
+                      "reloj_btn_raw",
+                      "reloj_btn_volumen",
+                      "reloj_btn_perfiles",
+                      "reloj_btn_voz",
+                  )
+              ))
 
         async def run_reloj() -> None:
+            from lookup import Catalog
+
+            app3.catalog = Catalog(db)
+
+            # --- conectar al reloj --------------------------------------- #
             app3._open_reloj()
             await asyncio.sleep(0.05)
             check("panel del reloj abierto",
@@ -776,11 +881,11 @@ def main() -> int:
             check("estado de Bluetooth encendido",
                   "Bluetooth encendido" in app3.reloj_estado.value,
                   app3.reloj_estado.value)
-            check("escuchar deshabilitado sin conectar",
-                  app3.reloj_btn_escuchar.disabled)
-            check("probar protocolo deshabilitado sin conectar",
-                  app3.reloj_btn_protocolo.disabled
-                  and app3.reloj_btn_raw.disabled)
+            check("atajos de teclas dentro del panel",
+                  any(
+                      isinstance(c, ft.Row) and getattr(c, "wrap", None) is True
+                      for c in app3.reloj_panel.content.controls
+                  ))
 
             view = app3.reloj_view
             app3._reloj_buscar()
@@ -818,104 +923,18 @@ def main() -> int:
                   detalle[:220])
             check("lectura de bateria",
                   "Batería (2a19): 84 %" in detalle, detalle[:220])
-            check("escuchar habilitado tras conectar",
-                  not app3.reloj_btn_escuchar.disabled)
-            check("probar protocolo habilitado tras conectar",
-                  not app3.reloj_btn_protocolo.disabled
-                  and not app3.reloj_btn_raw.disabled)
+            check("MAC del reloj recordada al conectar",
+                  app3._reloj_id == "AA:BB:CC:DD:EE:FF", app3._reloj_id)
             check("escucha de botones activa sola al conectar",
-                  view.teclas_llamadas == [True]
-                  and app3.reloj_btn_teclas.content == "Detener prueba"
-                  and app3._reloj_teclas_on,
-                  f"{view.teclas_llamadas} "
-                  f"{app3.reloj_btn_teclas.content}")
-            check("aviso de teclas escuchando",
-                  "Escuchando teclas" in app3.reloj_teclas.value,
-                  app3.reloj_teclas.value)
-
-            # probar protocolo Duofit Pro (tramas DF/FD)
-            app3._reloj_protocolo_click()
-            await asyncio.sleep(0.05)
-            check("protocolo diagnostico llamado",
-                  view.protocolos
-                  == [("AA:BB:CC:DD:EE:FF", "diagnostico", "")],
-                  str(view.protocolos))
-            check("protocolo muestra canal y lecturas",
-                  "Protocolo Duofit Pro" in app3.reloj_protocolo.value
-                  and "6e400003" in app3.reloj_protocolo.value
-                  and "Versión protocolo" in app3.reloj_protocolo.value,
-                  app3.reloj_protocolo.value[:240])
-            check("protocolo muestra DF y ACK FD",
-                  "FUNCIONES" in app3.reloj_protocolo.value
-                  and "VINCULAR (bind)" in app3.reloj_protocolo.value
-                  and "1 respuesta(s) DF" in app3.reloj_estado.value
-                  and "1 ACK FD" in app3.reloj_estado.value,
+                  view.teclas_llamadas == [True] and view.teclas_activas,
+                  str(view.teclas_llamadas))
+            check("aviso de conexion con dictado y respuesta",
+                  "Conectado" in app3.reloj_estado.value
+                  and "PLAY" in app3.reloj_estado.value
+                  and "reloj" in app3.reloj_estado.value,
                   app3.reloj_estado.value)
 
-            # trama hexadecimal manual
-            app3.reloj_protocolo_hex.value = "   "
-            app3._reloj_raw_click()
-            await asyncio.sleep(0.05)
-            check("trama vacia avisa en rojo",
-                  "hexadecimal" in app3.reloj_estado.value
-                  and app3.reloj_estado.color == app_module.RED
-                  and len(view.protocolos) == 1,
-                  app3.reloj_estado.value)
-            app3.reloj_protocolo_hex.value = "DF 00 05 00 19 00 00 00 00"
-            app3._reloj_raw_click()
-            await asyncio.sleep(0.05)
-            check("trama manual enviada tal cual",
-                  view.protocolos[-1]
-                  == ("AA:BB:CC:DD:EE:FF", "raw",
-                      "DF 00 05 00 19 00 00 00 00"),
-                  str(view.protocolos))
-            check("respuesta de trama manual visible",
-                  "acción=raw" in app3.reloj_protocolo.value
-                  and "FUNCIONES" in app3.reloj_protocolo.value,
-                  app3.reloj_protocolo.value[:200])
-
-            # error del protocolo en rojo y botones recuperados
-            protocolo_ok = view.protocolo_res
-            view.protocolo_res = {"ok": False, "error": "canal ausente"}
-            app3._reloj_protocolo_click()
-            await asyncio.sleep(0.05)
-            check("error de protocolo en rojo",
-                  "canal ausente" in app3.reloj_estado.value
-                  and app3.reloj_estado.color == app_module.RED
-                  and app3.reloj_protocolo.color == app_module.RED
-                  and not app3.reloj_btn_protocolo.disabled,
-                  app3.reloj_estado.value)
-            view.protocolo_res = protocolo_ok
-
-            app3._reloj_escuchar()
-            await asyncio.sleep(0.05)
-            check("escucha 15 s",
-                  view.escuchas == [("AA:BB:CC:DD:EE:FF", 15)],
-                  str(view.escuchas))
-            check("paquete BLE en hexadecimal",
-                  "AB 00 04 FF 92 01" in app3.reloj_escucha.value,
-                  app3.reloj_escucha.value)
-            check("caracteristica suscrita",
-                  "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
-                  in app3.reloj_escucha.value,
-                  app3.reloj_escucha.value[:120])
-
-            check("escucha de botones sigue activa antes de las teclas",
-                  view.teclas_llamadas == [True]
-                  and app3.reloj_btn_teclas.content == "Detener prueba",
-                  f"{view.teclas_llamadas} "
-                  f"{app3.reloj_btn_teclas.content}")
-            app3._on_reloj_tecla(
-                SimpleNamespace(
-                    data=json.dumps(
-                        {"codigo": 85, "nombre": "PLAY_PAUSE", "accion": "DOWN"}
-                    )
-                )
-            )
-            check("tecla del reloj anotada",
-                  "PLAY_PAUSE" in app3.reloj_teclas.value
-                  and "85" in app3.reloj_teclas.value,
-                  app3.reloj_teclas.value)
+            # --- botones del reloj (teclas multimedia) ------------------- #
             llamadas = []
             original_mic = app3._mic_pressed
             original_run = app3._run
@@ -961,158 +980,147 @@ def main() -> int:
             app3._mic_pressed = original_mic
             app3._run = original_run
             app3.stt = original_stt
-            app3._reloj_teclas_click()
-            await asyncio.sleep(0.05)
-            check("prueba de botones se detiene",
-                  view.teclas_llamadas == [True, False],
-                  str(view.teclas_llamadas))
-            check("boton vuelve a probar",
-                  app3.reloj_btn_teclas.content == "Probar botones")
-            check("teclas oidas se conservan",
-                  "PLAY_PAUSE" in app3.reloj_teclas.value,
-                  app3.reloj_teclas.value)
 
-            # probar rueda (cambios de volumen del telefono)
-            check("control de volumen recibe el evento",
-                  view.on_volumen == app3._on_reloj_volumen)
-            app3._reloj_volumen_click()
-            await asyncio.sleep(0.05)
-            check("prueba de rueda activa",
-                  view.volumen_llamadas == [True]
-                  and app3._reloj_volumen_on
-                  and app3.reloj_btn_volumen.content == "Detener rueda",
-                  f"{view.volumen_llamadas} {app3.reloj_btn_volumen.content}")
-            check("aviso de volumen inicial",
-                  "Escuchando cambios de volumen" in app3.reloj_volumen.value
-                  and "7/15" in app3.reloj_volumen.value,
-                  app3.reloj_volumen.value)
-            app3._on_reloj_volumen(
-                SimpleNamespace(
-                    data=json.dumps(
-                        {"flujo": 3, "nombre": "MUSICA", "anterior": 7,
-                         "nivel": 8, "maximo": 15, "sube": True}
-                    )
-                )
-            )
-            check("cambio de volumen anotado",
-                  "MUSICA" in app3.reloj_volumen.value
-                  and "7 → 8" in app3.reloj_volumen.value
-                  and "máx 15" in app3.reloj_volumen.value,
-                  app3.reloj_volumen.value)
-            app3._reloj_volumen_click()
-            await asyncio.sleep(0.05)
-            check("prueba de rueda se detiene",
-                  view.volumen_llamadas == [True, False]
-                  and not app3._reloj_volumen_on
-                  and app3.reloj_btn_volumen.content == "Probar rueda",
-                  str(view.volumen_llamadas))
-            check("cambios de volumen se conservan",
-                  "7 → 8" in app3.reloj_volumen.value,
-                  app3.reloj_volumen.value)
-            volumen_ok = view.volumen_res
-            view.volumen_res = {"ok": False, "error": "sin audio"}
-            app3._reloj_volumen_click()
-            await asyncio.sleep(0.05)
-            check("error de volumen en rojo",
-                  "sin audio" in app3.reloj_volumen.value
-                  and app3.reloj_volumen.color == app_module.RED
-                  and not app3.reloj_btn_volumen.disabled,
-                  app3.reloj_volumen.value)
-            view.volumen_res = volumen_ok
+            # --- microfono del reloj (HFP/SCO), TTS y avisos ------------- #
+            view.mic_res = {"ok": True, "reloj": True}
+            ok = await app3._mic_reloj(True)
+            check("microfono del reloj detectado",
+                  ok is True and view.mic_llamadas[-1] is True,
+                  f"{ok} {view.mic_llamadas}")
+            view.mic_res = {"ok": True, "reloj": False}
+            ok = await app3._mic_reloj(True)
+            check("sin manos libres usa el microfono del telefono",
+                  ok is False and view.mic_llamadas[-1] is True,
+                  f"{ok} {view.mic_llamadas}")
+            await app3._mic_reloj(False)
+            check("microfono liberado al terminar",
+                  view.mic_llamadas[-1] is False, str(view.mic_llamadas))
+            view.mic_res = {"ok": True, "reloj": True}
 
-            # perfiles Bluetooth conectados
-            app3._reloj_perfiles_click()
-            await asyncio.sleep(0.05)
-            check("perfiles consultados",
-                  view.perfiles_llamadas == 1,
-                  str(view.perfiles_llamadas))
-            check("perfiles del reloj y de otros marcados",
-                  "GATT" in app3.reloj_perfiles.value
-                  and "AVRCP control" in app3.reloj_perfiles.value
-                  and "← reloj" in app3.reloj_perfiles.value
-                  and "Audífonos" in app3.reloj_perfiles.value,
-                  app3.reloj_perfiles.value)
-            perfiles_ok = view.perfiles_res
-            view.perfiles_res = {"ok": False, "error": "sin permiso"}
-            app3._reloj_perfiles_click()
-            await asyncio.sleep(0.05)
-            check("error de perfiles en rojo",
-                  "sin permiso" in app3.reloj_perfiles.value
-                  and app3.reloj_perfiles.color == app_module.RED,
-                  app3.reloj_perfiles.value)
-            view.perfiles_res = perfiles_ok
+            await app3._hablar("Hola desde el escaner")
+            check("respuesta leida en voz alta por el reloj",
+                  view.hablado[-1] == "Hola desde el escaner",
+                  str(view.hablado))
+            await app3._notificar("Titulo", "Texto")
+            check("aviso de Android con el resultado",
+                  view.notificados[-1] == ("Titulo", "Texto"),
+                  str(view.notificados))
+            await app3._mensaje_reloj("hola reloj")
+            check("mensaje al reloj por messagePush",
+                  view.mensajes[-1] == ("AA:BB:CC:DD:EE:FF", "hola reloj"),
+                  str(view.mensajes))
 
-            # probar el microfono del reloj (Bluetooth HFP/SCO)
-            app3._reloj_voz_click()
-            await asyncio.sleep(0.05)
-            check("prueba de voz llamada con 5 s",
-                  view.voz_llamadas == [5]
-                  and not app3.reloj_btn_voz.disabled,
-                  str(view.voz_llamadas))
-            check("prueba de voz muestra ruta y deteccion",
-                  "Bluetooth SCO" in app3.reloj_voz.value
-                  and "PRO 11 ULTRA 3 SET" in app3.reloj_voz.value
-                  and "Voz detectada: SÍ" in app3.reloj_voz.value
-                  and app3.reloj_voz.color == app_module.GREEN,
-                  app3.reloj_voz.value)
-            voz_ok = view.voz_res
-            view.voz_res = {
-                "ok": True,
-                "perfiles": [],
-                "ruta_bluetooth": False,
-                "dispositivo_ruteado": {
-                    "tipo": 15,
-                    "tipo_nombre": "microfono del telefono",
-                    "nombre": "",
-                    "direccion": "",
-                    "bluetooth": False,
-                },
-                "fuente": "VOICE_COMMUNICATION",
-                "max_db": -20.0,
-                "prom_db": -40.0,
-                "picos": 6,
-                "voz": True,
-                "aviso": "Android envio la grabacion al microfono del telefono",
-                "error": "",
-            }
-            app3._reloj_voz_click()
-            await asyncio.sleep(0.05)
-            check("voz por el telefono se avisa",
-                  "micrófono del teléfono" in app3.reloj_voz.value
-                  and "no con el del reloj" in app3.reloj_voz.value
-                  and app3.reloj_voz.color == app_module.MUTED,
-                  app3.reloj_voz.value)
-            view.voz_res = {
-                "ok": False,
-                "error": "no hay ningun dispositivo manos libres (HFP) conectado",
-            }
-            app3._reloj_voz_click()
-            await asyncio.sleep(0.05)
-            check("error de voz en rojo",
-                  "manos libres (HFP)" in app3.reloj_voz.value
-                  and app3.reloj_voz.color == app_module.RED
-                  and not app3.reloj_btn_voz.disabled,
-                  app3.reloj_voz.value)
-            view.voz_res = voz_ok
+            # _listen usa el reloj (manos libres) si hay HFP conectado
+            stt_prev = app3.stt
+            app3.stt = FakeStt(said="")
+            dictado_reloj = []
+            original_continuo = app3._dictar_continuo
 
-            # cerrar el panel con las pruebas activas las detiene
-            app3._reloj_teclas_click()
+            async def _falso_continuo() -> None:
+                dictado_reloj.append(True)
+
+            app3._dictar_continuo = _falso_continuo
+            await app3._listen()
+            check("_listen dicta por el microfono del reloj",
+                  dictado_reloj == [True]
+                  and view.mic_llamadas[-2:] == [True, False]
+                  and "reloj" in app3.status.value,
+                  f"{dictado_reloj} {view.mic_llamadas} {app3.status.value}")
+            app3._dictar_continuo = original_continuo
+            app3.stt = stt_prev
+
+            # manos libres: pausa/activar, codigo, respuesta hablada y avisos
+            class SttGuion:
+                def __init__(self, respuestas) -> None:
+                    self.respuestas = list(respuestas)
+
+                async def recognize_once(self, **_opciones) -> str:
+                    if self.respuestas:
+                        return self.respuestas.pop(0)
+                    app3._stopping = True
+                    return ""
+
+            app3._reloj_id = "AA:BB:CC:DD:EE:FF"
+            app3.stt = SttGuion([
+                "pausa",
+                "activar",
+                "dos cuatro tres dos tres cuatro ocho",
+                "terminar",
+            ])
+            view.hablado.clear()
+            view.notificados.clear()
+            view.mensajes.clear()
+            app3._pausa = False
+            app3._stopping = False
+            await asyncio.wait_for(app3._dictar_continuo(), timeout=8)
             await asyncio.sleep(0.05)
-            app3._reloj_volumen_click()
-            await asyncio.sleep(0.05)
+            check("manos libres guia con pausa y activacion",
+                  any("Dime el código" in t for t in view.hablado)
+                  and any("En pausa" in t for t in view.hablado)
+                  and any("Activado" in t for t in view.hablado),
+                  str(view.hablado))
+            check("codigo dictado se responde en voz alta",
+                  any("$35.90" in t and "disponible" in t
+                      for t in view.hablado),
+                  str(view.hablado))
+            check("resultado notificado en el telefono",
+                  bool(view.notificados)
+                  and "$35.90" in view.notificados[-1][1],
+                  str(view.notificados))
+            check("resultado enviado al reloj",
+                  bool(view.mensajes)
+                  and view.mensajes[-1][0] == "AA:BB:CC:DD:EE:FF"
+                  and "$35.90" in view.mensajes[-1][1],
+                  str(view.mensajes))
+            check("pausa se limpia al salir de manos libres",
+                  app3._pausa is False)
             app3._close_sheet()
             await asyncio.sleep(0.05)
-            check("cerrar el panel detiene las pruebas",
-                  view.teclas_llamadas == [True, False, True, False]
-                  and view.volumen_llamadas
-                  == [True, False, True, True, False],
-                  f"{view.teclas_llamadas} {view.volumen_llamadas}")
-            check("estado de rueda apagado al cerrar",
-                  not app3._reloj_volumen_on
-                  and app3.reloj_btn_volumen.content == "Probar rueda")
-            check("panel del reloj cerrado", len(page3.dialogs) == 0)
 
-            # error de escaneo se muestra en rojo
+            # codigo de voz que no existe: avisa en voz, telefono y reloj
+            view.hablado.clear()
+            view.notificados.clear()
+            view.mensajes.clear()
+            app3._respuesta = ""
+            await app3._handle_code("9999999", "voz", force=True)
+            await app3._hablar(app3._respuesta)
+            await asyncio.sleep(0.05)
+            check("codigo desconocido de voz avisa y responde",
+                  "No encontré" in app3._respuesta
+                  and app3._respuesta in view.hablado,
+                  app3._respuesta)
+            check("codigo desconocido notifica y envia al reloj",
+                  view.notificados[-1] == ("No encontrado", "Código 9999999")
+                  and bool(view.mensajes)
+                  and "No encontré" in view.mensajes[-1][1],
+                  f"{view.notificados} {view.mensajes}")
+            app3._close_sheet()
+            await asyncio.sleep(0.05)
+
+            # cerrar el panel corta BLE pero deja los botones activos
+            app3._open_reloj()
+            await asyncio.sleep(0.05)
+            check("reabrir reutiliza la vista y reconecta",
+                  app3.reloj_view is view and app3.reloj_panel.visible)
+            app3._reloj_conectar({"id": "AA:BB:CC:DD:EE:FF", "nombre": "R"})
+            await asyncio.sleep(0.05)
+            teclas_antes = list(view.teclas_llamadas)
+            cancelados_antes = view.cancelados
+            app3._close_sheet()
+            await asyncio.sleep(0.05)
+            check("cerrar el panel no apaga los botones del reloj",
+                  view.teclas_llamadas == teclas_antes
+                  and all(teclas_antes)
+                  and view.cancelados == cancelados_antes + 1
+                  and app3._reloj_abierto is False,
+                  f"{view.teclas_llamadas} {view.cancelados} "
+                  f"{app3._reloj_abierto}")
+            await app3._reloj_teclas_activas()
+            check("teclas del reloj siguen activas con el panel cerrado",
+                  view.teclas_llamadas[-1] is True and view.teclas_activas,
+                  str(view.teclas_llamadas))
+
+            # --- errores de conexion ------------------------------------- #
             app3._open_reloj()
             await asyncio.sleep(0.05)
             vista = app3.reloj_view
@@ -1137,8 +1145,8 @@ def main() -> int:
                   "GATT 133" in app3.reloj_estado.value
                   and "ciérrala" in app3.reloj_estado.value,
                   app3.reloj_estado.value)
-            check("error de conexion deshabilita escuchar",
-                  app3.reloj_btn_escuchar.disabled)
+            check("error de conexion limpia la MAC guardada",
+                  app3._reloj_id == "", app3._reloj_id)
             check("vista usada en la conexion",
                   vista2.conectados[-1] == "AA:BB:CC:DD:EE:FF")
             app3._close_sheet()
@@ -1186,8 +1194,9 @@ def main() -> int:
             check("tocar un dispositivo conocido rellena la MAC y conecta",
                   app3.reloj_dir.value == "AA:BB:CC:DD:EE:FF"
                   and vista.conectados[-1] == "AA:BB:CC:DD:EE:FF"
-                  and "Servicios GATT: 2" in app3.reloj_detalle.value,
-                  f"{app3.reloj_dir.value} {vista.conectados}")
+                  and "Servicios GATT: 2" in app3.reloj_detalle.value
+                  and app3._reloj_id == "AA:BB:CC:DD:EE:FF",
+                  f"{app3.reloj_dir.value} {vista.conectados} {app3._reloj_id}")
             app3._close_sheet()
 
             app3._open_reloj()
@@ -1211,9 +1220,12 @@ def main() -> int:
                   and vista.conectados[-1] == "AA:BB:CC:DD:EE:FF"
                   and "(dirección manual)" in app3.reloj_detalle.value,
                   f"{app3.reloj_dir.value} {vista.conectados}")
-            check("escuchar habilitado tras conectar por MAC",
-                  not app3.reloj_btn_escuchar.disabled)
             app3._close_sheet()
+
+            # --- autoconexion al abrir con reloj ya vinculado ------------ #
+            auto = app_module.EpaScanner(FakePage())
+            check("sin reloj vinculado no se autoactiva el dictado",
+                  await auto._auto_reloj() is None)
 
             # El control real llama por la sesion de la pagina: funciona
             # aunque el control no tenga cadena de padres (causa del error
@@ -1227,11 +1239,13 @@ def main() -> int:
                 class SesionFalsa:
                     def __init__(self) -> None:
                         self.llamadas: list = []
+                        self.timeouts: list = []
 
                     async def invoke_method(
                         self, control_id, method_name, args=None, timeout=None
                     ):
                         self.llamadas.append((control_id, method_name, args))
+                        self.timeouts.append(timeout)
                         if method_name == "estado":
                             return json.dumps(
                                 {"ok": True, "ble": "poweredOn",
@@ -1263,12 +1277,18 @@ def main() -> int:
                 await real.protocolo(
                     "AA:BB:CC:DD:EE:FF", "raw", "DF 00 05", pag
                 )
+                await real.notificar("T", "X", pag)
+                await real.mic(True, pag)
+                await real.hablar("hola", pag)
+                await real.mensaje("AA:BB:CC:DD:EE:FF", "hola reloj", pag)
+                await real.cancelar(pag)
                 nombres = [m for _, m, _ in pag.session.llamadas]
                 check("reloj real: metodos por sesion",
                       nombres == ["estado", "escanear", "dispositivos",
                                   "conectar", "escuchar", "teclas",
                                   "volumen", "perfiles", "voz", "detener",
-                                  "protocolo"],
+                                  "protocolo", "notificar", "mic", "hablar",
+                                  "protocolo", "cancelar"],
                       str(nombres))
                 check("reloj real: argumentos completos",
                       pag.session.llamadas[1][2] == {"segundos": 12}
@@ -1282,13 +1302,27 @@ def main() -> int:
                       and pag.session.llamadas[8][2] == {"segundos": 5}
                       and pag.session.llamadas[10][2]
                       == {"id": "AA:BB:CC:DD:EE:FF", "accion": "raw",
-                          "hex": "DF 00 05"},
+                          "hex": "DF 00 05"}
+                      and pag.session.llamadas[11][2]
+                      == {"titulo": "T", "texto": "X"}
+                      and pag.session.llamadas[12][2] == {"activar": True}
+                      and pag.session.llamadas[13][2] == {"texto": "hola"}
+                      and pag.session.llamadas[14][2]
+                      == {"id": "AA:BB:CC:DD:EE:FF", "accion": "mensaje",
+                          "hex": "hola reloj"}
+                      and pag.session.llamadas[15][2] is None,
                       str(pag.session.llamadas))
+                check("reloj real: hablar y mensaje esperan mas",
+                      pag.session.timeouts[13] == 35
+                      and pag.session.timeouts[14] == 35,
+                      str(pag.session.timeouts))
                 check("reloj real: mismo id de control",
                       all(cid == real._i
                           for cid, _, _ in pag.session.llamadas))
             except Exception as exc:  # noqa: BLE001
                 check(f"reloj real invocable: {exc}", False)
+
+            app3.catalog.close()
 
         loop.run_until_complete(run_reloj())
 
@@ -1367,6 +1401,21 @@ def main() -> int:
                 check("accion desconocida se ignora",
                       app4._tecla_accion.get("NEXT") == antes,
                       str(app4._tecla_accion))
+
+                # MAC del reloj recordada entre sesiones
+                check("reloj sin archivo arranca vacio",
+                      app_module.cargar_reloj_id() == "")
+                app_module.guardar_reloj_id("AA:BB:CC:DD:EE:FF")
+                ruta_reloj = app_module.reloj_id_path()
+                check("MAC del reloj guardada en la carpeta del APK",
+                      ruta_reloj is not None and ruta_reloj.exists(),
+                      str(ruta_reloj))
+                check("MAC del reloj leida del archivo",
+                      app_module.cargar_reloj_id() == "AA:BB:CC:DD:EE:FF",
+                      app_module.cargar_reloj_id())
+                ruta_reloj.write_text("{{{", encoding="utf-8")
+                check("reloj con archivo roto no rompe la app",
+                      app_module.cargar_reloj_id() == "")
             finally:
                 if old_storage is None:
                     os.environ.pop("FLET_APP_STORAGE_DATA", None)
@@ -1385,8 +1434,8 @@ def main() -> int:
                 return dict(self.teclas_res)
 
             async def detener(self, page=None) -> dict:
-                # No toca teclas_llamadas: el False debe venir de la
-                # sesion que se abrio a medias, no del cierre normal.
+                # No toca teclas_llamadas: cerrar el panel cancela el BLE
+                # pero no apaga los botones del reloj.
                 self._pagina(page)
                 self.detenidos += 1
                 return {"ok": True}
@@ -1406,12 +1455,14 @@ def main() -> int:
             await asyncio.sleep(0.05)
             app5._close_sheet()
             await asyncio.sleep(0.5)
-            check("cerrar con la sesion a medias la cierra igual",
-                  vista5.teclas_llamadas == [True, False],
-                  str(vista5.teclas_llamadas))
-            check("el estado no queda ocupado",
-                  not app5._reloj_ocupado and not app5._reloj_teclas_on,
-                  f"{app5._reloj_ocupado} {app5._reloj_teclas_on}")
+            check("cerrar con la sesion a medias la conserva activa",
+                  vista5.teclas_llamadas == [True]
+                  and vista5.teclas_activas
+                  and vista5.cancelados == 1,
+                  f"{vista5.teclas_llamadas} {vista5.cancelados}")
+            check("el panel queda cerrado",
+                  not app5._reloj_abierto and not app5.reloj_panel.visible,
+                  f"{app5._reloj_abierto} {app5.reloj_panel.visible}")
 
         loop.run_until_complete(run_cierre_rapido())
 

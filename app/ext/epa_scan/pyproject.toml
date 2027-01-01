@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "epa-scan"
-version = "0.7.0"
-description = "Camara con lector de codigos (ML Kit) y diagnostico del reloj BLE para el escaner de EPA."
+version = "0.8.0"
+description = "Camara con lector de codigos (ML Kit) y control del reloj Duofit (BLE, HFP/SCO y mensajes) para el escaner de EPA."
 requires-python = ">=3.11"
 dependencies = ["flet>=1.1.4,<1.2"]
 

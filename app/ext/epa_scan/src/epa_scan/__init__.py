@@ -83,10 +83,12 @@ class RelojView(ft.LayoutControl):
                 return data
         return {"ok": False, "error": "sin respuesta del teléfono"}
 
-    async def _llamar(self, method_name: str, arguments=None, page=None):
+    async def _llamar(
+        self, method_name: str, arguments=None, page=None, timeout=10
+    ):
         if page is not None:
             return await page.session.invoke_method(
-                self._i, method_name, arguments
+                self._i, method_name, arguments, timeout=timeout
             )
         return await self._invoke_method(
             method_name=method_name, arguments=arguments
@@ -106,6 +108,39 @@ class RelojView(ft.LayoutControl):
     async def dispositivos(self, page=None) -> dict:
         """Dispositivos que el telefono ya conoce (emparejados o conectados)."""
         return self._dict(await self._llamar("dispositivos", page=page))
+
+    async def notificar(self, titulo: str, texto: str, page=None) -> dict:
+        """Muestra una notificacion de Android (el reloj puede reenviarla)."""
+        res = await self._llamar(
+            "notificar", {"titulo": str(titulo), "texto": str(texto)}, page=page
+        )
+        return self._dict(res)
+
+    async def mic(self, activar: bool, page=None) -> dict:
+        """Usa (o libera) el microfono del manos libres Bluetooth (HFP/SCO)."""
+        res = await self._llamar("mic", {"activar": bool(activar)}, page=page)
+        return self._dict(res)
+
+    async def hablar(self, texto: str, page=None) -> dict:
+        """Lee un texto en voz alta por el manos libres; espera a que termine."""
+        res = await self._llamar(
+            "hablar", {"texto": str(texto)}, page=page, timeout=35
+        )
+        return self._dict(res)
+
+    async def mensaje(self, device_id: str, texto: str, page=None) -> dict:
+        """Envia un mensaje al reloj (messagePush 2/18 por el canal Duofit)."""
+        res = await self._llamar(
+            "protocolo",
+            {
+                "id": str(device_id),
+                "accion": "mensaje",
+                "hex": str(texto),
+            },
+            page=page,
+            timeout=35,
+        )
+        return self._dict(res)
 
     async def conectar(self, device_id: str, page=None) -> dict:
         """Conecta, lee servicios GATT y datos estandar; luego desconecta."""
@@ -164,7 +199,8 @@ class RelojView(ft.LayoutControl):
         """Prueba el protocolo Duofit Pro (tramas DF/FD por 6E400001/2/3).
 
         Acciones: diagnostico, funciones, bind, hora, ajustes, historial,
-        pasos, tiempo_real, buscar, info y raw (con ``datos_hex``).
+        pasos, tiempo_real, buscar, info, raw (con ``datos_hex``) y mensaje
+        (``datos_hex`` es el texto a enviar al reloj con messagePush).
         """
         res = await self._llamar(
             "protocolo",
@@ -177,6 +213,10 @@ class RelojView(ft.LayoutControl):
         )
         return self._dict(res)
 
+    async def cancelar(self, page=None) -> dict:
+        """Corta escaneo/conexion BLE sin cerrar la sesion de teclas."""
+        return self._dict(await self._llamar("cancelar", page=page))
+
     async def detener(self, page=None) -> dict:
-        """Corta escaneo, conexion y prueba de botones en curso."""
+        """Corta escaneo, conexion y sesion de teclas en curso."""
         return self._dict(await self._llamar("detener", page=page))

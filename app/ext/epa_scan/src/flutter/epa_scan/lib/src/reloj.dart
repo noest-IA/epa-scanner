@@ -79,7 +79,7 @@ class _RelojViewState extends State<RelojView> {
     await _detener();
   }
 
-  Future<Map<String, dynamic>> _detener() async {
+  Future<Map<String, dynamic>> _detener({bool pararTeclas = true}) async {
     _generacion++;
     try {
       if (await UniversalBle.isScanning()) {
@@ -107,7 +107,7 @@ class _RelojViewState extends State<RelojView> {
         // Ya estaba desconectado.
       }
     }
-    if (_teclasActivas) {
+    if (pararTeclas && _teclasActivas) {
       _teclasActivas = false;
       try {
         await _canalTeclas.invokeMethod<String>("parar");
@@ -115,7 +115,7 @@ class _RelojViewState extends State<RelojView> {
         // Sin plugin (escritorio): nada que parar.
       }
     }
-    if (_volumenActivo) {
+    if (pararTeclas && _volumenActivo) {
       _volumenActivo = false;
       try {
         await _canalTeclas.invokeMethod<String>("parar_volumen");
@@ -179,6 +179,33 @@ class _RelojViewState extends State<RelojView> {
           "${mapa["accion"] ?? "diagnostico"}",
           "${mapa["hex"] ?? ""}",
         );
+        break;
+      case "notificar":
+        try {
+          await _canalTeclas.invokeMethod("notificar", mapa);
+          res = <String, dynamic>{"ok": true};
+        } catch (error) {
+          res = <String, dynamic>{"ok": false, "error": "$error"};
+        }
+        break;
+      case "mic":
+        try {
+          final Object? hay = await _canalTeclas.invokeMethod("mic", mapa);
+          res = <String, dynamic>{"ok": true, "reloj": hay == true};
+        } catch (error) {
+          res = <String, dynamic>{"ok": false, "error": "$error"};
+        }
+        break;
+      case "hablar":
+        try {
+          final Object? bien = await _canalTeclas.invokeMethod("hablar", mapa);
+          res = <String, dynamic>{"ok": bien == true};
+        } catch (error) {
+          res = <String, dynamic>{"ok": false, "error": "$error"};
+        }
+        break;
+      case "cancelar":
+        res = await _detener(pararTeclas: false);
         break;
       case "detener":
         res = await _detener();
@@ -666,9 +693,14 @@ class _RelojViewState extends State<RelojView> {
       "buscar",
       "info",
       "raw",
+      "mensaje",
     };
     if (!modos.contains(modo)) {
       res["error"] = "acción desconocida: $modo";
+      return res;
+    }
+    if (modo == "mensaje" && hex.trim().isEmpty) {
+      res["error"] = "mensaje vacío";
       return res;
     }
     List<int>? datosRaw;
@@ -1030,6 +1062,24 @@ class _RelojViewState extends State<RelojView> {
             "espera": 800,
           },
         ]);
+      } else if (modo == "mensaje") {
+        // messagePush (comando 2, subcomando 18): la app Duofit muestra en
+        // el reloj el texto como notificacion. Payload: [13, 0, 0] + UTF-8.
+        final List<int> contenido = <int>[];
+        for (final int r in hex.trim().runes) {
+          final List<int> bytes = utf8.encode(String.fromCharCode(r));
+          if (contenido.length + bytes.length > 196) {
+            break;
+          }
+          contenido.addAll(bytes);
+        }
+        pasos.add(<String, dynamic>{
+          "etiqueta": "mensaje al reloj (2/18)",
+          "cmd": 2,
+          "key": 18,
+          "payload": <int>[13, 0, 0, ...contenido],
+          "espera": 1800,
+        });
       }
 
       bool ok = true;

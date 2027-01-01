@@ -1,6 +1,6 @@
 [project]
 name = "epa-scanner"
-version = "1.8.3"
+version = "1.9.0"
 description = "Escaner de codigos de productos EPA Venezuela"
 requires-python = ">=3.11"
 authors = [{ name = "EPA Scanner" }]
@@ -9,7 +9,7 @@ dependencies = [
     # Reconocimiento de voz del propio telefono (sin enviar audio a ningun lado).
     "flet-stt==0.3.0",
     # Extension Flutter de este repositorio: camara + ML Kit (codigo de barras)
-    # y diagnostico del reloj Bluetooth (BLE).
+    # y control del reloj Duofit (BLE, manos libres, TTS y mensajes).
     "epa-scan",
 ]
 
@@ -39,8 +39,10 @@ proguard_rules = [
 [tool.flet.android.permission]
 "android.permission.CAMERA" = true
 "android.permission.RECORD_AUDIO" = true
-# Diagnostico del reloj Bluetooth (BLE). En Android 12+ se piden los permisos
-# nuevos de Bluetooth; en Android 11 y anteriores, la ubicacion fina.
+"android.permission.MODIFY_AUDIO_SETTINGS" = true
+"android.permission.POST_NOTIFICATIONS" = true
+# Reloj Duofit (BLE): conexion, GATT y mensajes. En Android 12+ se piden los
+# permisos nuevos de Bluetooth; en Android 11 y anteriores, la ubicacion fina.
 # BLUETOOTH y BLUETOOTH_ADMIN (hasta Android 11) los aporta universal_ble.
 "android.permission.BLUETOOTH_SCAN" = true
 "android.permission.BLUETOOTH_CONNECT" = true

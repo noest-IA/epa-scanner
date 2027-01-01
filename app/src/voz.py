@@ -8,12 +8,18 @@ El reconocedor del telefono puede devolver el numero de tres maneras:
 
 Las dos primeras se resuelven aqui. La tercera solo se entiende en parte, pero
 es raro dictar un codigo de tienda asi.
+
+Tambien entiende el dictado por palabras clave: «codigo» empieza a grabar y
+«punto» cierra la grabacion y devuelve los digitos para buscar el articulo.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+
+PALABRA_INICIO = "codigo"
+PALABRA_FIN = "punto"
 
 _W = (
     "cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece "
@@ -61,6 +67,49 @@ def a_digitos(text: str) -> str:
                 out.append(TENS[t] + "0")
         i += 1
     return "".join(out)
+
+
+def _tokens(text: str) -> list[str]:
+    text = (
+        unicodedata.normalize("NFKD", (text or "").lower())
+        .encode("ascii", "ignore")
+        .decode()
+    )
+    return re.findall(r"\d+|[a-z]+", text)
+
+
+def dictado_por_palabras(
+    text: str, grabando: bool = False
+) -> tuple[str, bool, bool, bool]:
+    """Dictado con palabras clave: «codigo» ... «punto».
+
+    Devuelve ``(digitos, grabando, termino, activo)``:
+
+    - ``activo``: la frase usa el modo de palabras clave (se dijo «codigo» o
+      ya se estaba grabando). Si es False, el llamador puede tratar la frase
+      como un dictado normal de digitos.
+    - ``grabando``: hay que seguir escuchando hasta oir «punto».
+    - ``termino``: se oyo «punto»; ``digitos`` es lo capturado hasta ahi.
+    - ``digitos``: solo los digitos de la frase que caen dentro de la
+      grabacion (despues de «codigo» y antes de «punto»).
+    """
+    tokens = _tokens(text)
+    inicio = 0
+    if not grabando:
+        try:
+            inicio = tokens.index(PALABRA_INICIO) + 1
+        except ValueError:
+            return "", False, False, False
+    fin: int | None = None
+    for i in range(inicio, len(tokens)):
+        if tokens[i] == PALABRA_FIN:
+            fin = i
+            break
+    tramo = tokens[inicio : fin if fin is not None else len(tokens)]
+    digitos = a_digitos(" ".join(tramo))
+    if fin is not None:
+        return digitos, False, True, True
+    return digitos, True, False, True
 
 
 if __name__ == "__main__":  # prueba rapida: python voz.py "dos cuatro tres"

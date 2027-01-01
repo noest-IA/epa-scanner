@@ -28,13 +28,17 @@ Las tramas de control usan el header `0xDF` (solicitud) o `0xFD` (respuesta).
 Solicitud (`IssuedUtil.getSendByte`):
 ```
 [0]     0xDF (ACK_HEADER = -33)
-[1:3]   longitud total de la trama (big endian)
-[3]     command id (byte)
-[4]     versión del protocolo (1)
-[5]     subcomando (byte)
-[6:8]  longitud del payload (big endian)
-[8..]  payload
+[1:3]   longitud total de la trama (big endian) = payload_len + 5
+[3]     checksum (suma de todos los demás bytes & 0xFF)
+[4]     command id (byte)
+[5]     versión del protocolo (1)
+[6]     subcomando (byte)
+[7:9]   longitud del payload (big endian)
+[9..]   payload
 ```
+
+Para `messagePush`: comando `2`, subcomando `18`, payload `[13, 0, 0] + texto
+UTF-8` (máx. 196 bytes). Ver `docs/reloj-protocolo-mensaje.md`.
 
 Comandos (`CommandID`):
 | id | comando |
@@ -88,26 +92,34 @@ reenvía al teléfono con el nombre legible:
 - Si no se anuncia, conectar por dirección MAC (12 dígitos hexadecimales).
 - Las teclas multimedia solo llegan como eventos "tecla" cuando la sesión
   multimedia del teléfono está activa. Esa sesión **se abre sola al
-  conectar** al reloj (el botón "Probar botones" queda para detenerla y
-  volver a abrirla); al cerrar el panel se cierra con ella.
+  conectar** al reloj y se mantiene activa aunque se cierre el panel.
 - En la app, cada tecla tiene un atajo configurable en el panel del reloj
   (ver `TECLAS_RELOJ` en `app/src/main.py`): por defecto
-  `PLAY` alterna la dictación (lo mismo que tocar el micrófono) y `PAUSE`
-  la detiene. La elección se guarda en `atajos_reloj.json` dentro de la
-  carpeta de datos del APK y se vuelve a cargar al arrancar.
+  `PLAY` pide dictar el código y `PAUSE` detiene la dictación. La elección se
+  guarda en `atajos_reloj.json` dentro de la carpeta de datos del APK y se
+  vuelve a cargar al arrancar.
+- El **micrófono del reloj** se usa como manos libres Bluetooth (HFP/SCO):
+  el plugin nativo (`micReloj`) pone `MODE_IN_COMMUNICATION` y dirige la
+  captura al dispositivo SCO (`setCommunicationDevice` en Android 12+ o
+  `startBluetoothSco` en versiones anteriores). El reconocedor del sistema
+  escucha en modo continuo y la app habla por el altavoz del reloj
+  (`hablar` con `TextToSpeech` y `USAGE_VOICE_COMMUNICATION`). El dictado
+  entiende las palabras clave «codigo» (empieza a grabar) y «punto» (cierra
+  la grabacion y busca), tanto en manos libres como en el microfono del
+  telefono; los digitos sueltos siguen funcionando sin palabras clave.
+- La **respuesta** se muestra en el teléfono (ficha + notificación Android),
+  se lee por voz y se envía al reloj con `messagePush` (comando 2,
+  subcomando 18, payload `[13,0,0]+UTF-8` por `6E400002` en trozos de
+  20 bytes). La MAC del reloj se recuerda en `reloj.json`.
 
-## 5. Rueda de volumen y perfiles Bluetooth
+## 5. Rueda de volumen y perfiles Bluetooth (análisis)
 
 La rueda del reloj no genera notificaciones BLE por `6E400003` ni teclas de
 `MediaSession`: Android cambia el volumen multimedia directamente (por AVRCP
-o HID). Para observarla, el plugin nativo registra un `ContentObserver` sobre
-`Settings.System` mientras «Probar rueda» está activo y compara el volumen de
-los flujos de música, timbre, notificaciones, alarma y llamada. Cada cambio se
-emite como evento `volumen` con `nombre`, `anterior`, `nivel`, `maximo` y
-`sube`; el panel lo muestra como `VOLUMEN MUSICA: 7 → 8 (máx 15)`.
-
-«Perfiles Bluetooth» consulta `BluetoothManager.getConnectedDevices` para los
-perfiles clásicos y GATT (HFP, A2DP, AVRCP, HID, GATT, etc.) y devuelve la
-lista de dispositivos conectados; el panel marca con `← reloj` los que
-coinciden con la MAC conectada. Así se ve si la rueda entra por HID, AVRCP o
-por otro perfil.
+o HID). El plugin nativo conserva soporte de `ContentObserver` sobre
+`Settings.System` (eventos `volumen` con `nombre`, `anterior`, `nivel`,
+`maximo` y `sube`) y de listado de dispositivos conectados por perfil
+(`BluetoothManager.getConnectedDevices`: HFP, A2DP, AVRCP, HID, GATT, etc.),
+aunque el panel actual de la app ya no muestra botones de diagnóstico para
+ellos: la app queda centrada en la conexión al reloj y en el flujo de
+dictado/respuesta.

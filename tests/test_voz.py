@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app" / "src"))
 
-from voz import a_digitos  # noqa: E402
+from voz import a_digitos, dictado_por_palabras  # noqa: E402
 
 CASES: list[tuple[str, str]] = [
     # el reconocedor ya devuelve digitos
@@ -37,12 +37,36 @@ CASES: list[tuple[str, str]] = [
 ]
 
 
+# (frase, ya_grabando) -> (digitos, grabando, termino, activo)
+PALABRAS: list[tuple[str, bool, tuple[str, bool, bool, bool]]] = [
+    ("codigo", False, ("", True, False, True)),
+    ("código dos cuatro tres", False, ("243", True, False, True)),
+    ("codigo dos cuatro tres dos tres cuatro ocho", False,
+     ("2432348", True, False, True)),
+    ("punto", True, ("", False, True, True)),
+    ("dos cuatro tres punto", True, ("243", False, True, True)),
+    ("código 2432348 punto", False, ("2432348", False, True, True)),
+    ("código doce, punto", False, ("12", False, True, True)),
+    ("codigo un punto dos", False, ("1", False, True, True)),
+    ("punto", False, ("", False, False, False)),
+    ("dos cuatro tres", False, ("", False, False, False)),
+]
+
+
 def main() -> int:
     failures = 0
     for said, expected in CASES:
         got = a_digitos(said)
         ok = got == expected
         print(f"{'PASS' if ok else 'FAIL'}  {said!r} -> {got!r}")
+        if not ok:
+            print(f"      esperado: {expected!r}")
+            failures += 1
+    for said, grabando, expected in PALABRAS:
+        got = dictado_por_palabras(said, grabando)
+        ok = got == expected
+        print(f"{'PASS' if ok else 'FAIL'}  palabras {said!r} "
+              f"(grabando={grabando}) -> {got!r}")
         if not ok:
             print(f"      esperado: {expected!r}")
             failures += 1

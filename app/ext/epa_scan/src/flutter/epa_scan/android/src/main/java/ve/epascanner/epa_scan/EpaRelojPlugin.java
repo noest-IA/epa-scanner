@@ -7,6 +7,10 @@ package ve.epascanner.epa_scan;
 // teclas aqui y se avisan a Dart -> Python.
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
@@ -15,6 +19,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -28,6 +33,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.view.KeyEvent;
 
 import androidx.annotation.NonNull;
@@ -36,21 +43,31 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
+import io.flutter.embedding.engine.plugins.activity.ActivityAware;
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 
-public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHandler {
+public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
     private static final String CANAL = "ve.epascanner.epa_scan/teclas";
 
     private MethodChannel canal;
     private Context contexto;
+    private Activity actividad;
     private MediaSession sesion;
     private ContentObserver observadorVolumen;
     private final Map<Integer, Integer> volumenAnterior = new LinkedHashMap<>();
+    private int siguienteAviso = 1;
+    private TextToSpeech voz;
+    private boolean vozLista = false;
+    private MethodChannel.Result esperaVoz;
+    private String textoVoz;
+    private final Handler principal = new Handler(Looper.getMainLooper());
 
     // Flujos de audio que se vigilan cuando se prueba la rueda del reloj.
     // La rueda suele cambiar el volumen multimedia (AVRCP/HID), pero se
@@ -64,6 +81,178 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
     };
 
     @Override
+    public void onAttachedToActivity(@NonNull ActivityPluginBinding binding) {
+        actividad = binding.getActivity();
+    }
+
+    @Override
+    public void onReattachedToActivityForConfigChanges(@NonNull ActivityPluginBinding binding) {
+        actividad = binding.getActivity();
+    }
+
+    @Override
+    public void onDetachedFromActivityForConfigChanges() {
+        actividad = null;
+    }
+
+    @Override
+    public void onDetachedFromActivity() {
+        actividad = null;
+    }
+
+    // Dirige el microfono al manos libres Bluetooth (el reloj) o lo libera.
+    @SuppressWarnings("deprecation")
+    private boolean micReloj(boolean activar) {
+        if (contexto == null) {
+            return false;
+        }
+        // La pantalla se mantiene encendida mientras se usa el reloj.
+        if (actividad != null) {
+            if (activar) {
+                actividad.getWindow().addFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                actividad.getWindow().clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        }
+        AudioManager audio = (AudioManager) contexto.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) {
+            return false;
+        }
+        if (!activar) {
+            if (Build.VERSION.SDK_INT >= 31) {
+                audio.clearCommunicationDevice();
+            } else {
+                audio.stopBluetoothSco();
+                audio.setBluetoothScoOn(false);
+            }
+            audio.setMode(AudioManager.MODE_NORMAL);
+            return true;
+        }
+        audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        if (Build.VERSION.SDK_INT >= 31) {
+            for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices()) {
+                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        && audio.setCommunicationDevice(d)) {
+                    return true;
+                }
+            }
+        } else {
+            // Android 11 y anteriores: solo si hay un dispositivo SCO conectado.
+            boolean haySco = false;
+            for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    haySco = true;
+                    break;
+                }
+            }
+            if (haySco && audio.isBluetoothScoAvailableOffCall()) {
+                audio.startBluetoothSco();
+                audio.setBluetoothScoOn(true);
+                return true;
+            }
+        }
+        audio.setMode(AudioManager.MODE_NORMAL);
+        return false;
+    }
+
+    // Lee la respuesta en voz alta y contesta cuando termina de hablar.
+    private void hablar(String texto, MethodChannel.Result result) {
+        terminarVoz(false);
+        esperaVoz = result;
+        textoVoz = texto;
+        if (voz == null) {
+            voz = new TextToSpeech(contexto, estado -> principal.post(() -> {
+                if (estado != TextToSpeech.SUCCESS || voz == null) {
+                    voz = null;
+                    terminarVoz(false);
+                    return;
+                }
+                if (voz.setLanguage(new Locale("es", "VE")) < 0) {
+                    voz.setLanguage(new Locale("es", "ES"));
+                }
+                // Audio de llamada: sale por el manos libres (el reloj).
+                voz.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+                voz.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String id) {
+                    }
+
+                    @Override
+                    public void onDone(String id) {
+                        principal.post(() -> terminarVoz(true));
+                    }
+
+                    @Override
+                    public void onError(String id) {
+                        principal.post(() -> terminarVoz(false));
+                    }
+                });
+                vozLista = true;
+                decir();
+            }));
+        } else if (vozLista) {
+            decir();
+        }
+    }
+
+    private void decir() {
+        if (voz.speak(textoVoz, TextToSpeech.QUEUE_FLUSH, null, "epa") != TextToSpeech.SUCCESS) {
+            terminarVoz(false);
+        }
+    }
+
+    private void terminarVoz(boolean bien) {
+        if (esperaVoz != null) {
+            MethodChannel.Result r = esperaVoz;
+            esperaVoz = null;
+            r.success(bien);
+        }
+    }
+
+    // Aviso del sistema con el producto leido; la app del reloj puede reenviarlo.
+    private void notificar(String titulo, String texto, MethodChannel.Result result) {
+        if (contexto == null) {
+            result.error("aviso", "Sin contexto", null);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && contexto.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        != PackageManager.PERMISSION_GRANTED) {
+            if (actividad != null) {
+                actividad.requestPermissions(
+                        new String[] {"android.permission.POST_NOTIFICATIONS"}, 7101);
+            }
+            result.error("sin_permiso", "Falta el permiso de notificaciones", null);
+            return;
+        }
+        NotificationManager gestor =
+                (NotificationManager) contexto.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (gestor == null) {
+            result.error("aviso", "Sin gestor de notificaciones", null);
+            return;
+        }
+        Notification.Builder aviso;
+        if (Build.VERSION.SDK_INT >= 26) {
+            gestor.createNotificationChannel(new NotificationChannel(
+                    "epa_resultados", "Resultados", NotificationManager.IMPORTANCE_HIGH));
+            aviso = new Notification.Builder(contexto, "epa_resultados");
+        } else {
+            aviso = new Notification.Builder(contexto);
+        }
+        aviso.setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(titulo)
+                .setContentText(texto)
+                .setAutoCancel(true);
+        gestor.notify(siguienteAviso++, aviso.build());
+        result.success("ok");
+    }
+
+    @Override
     public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
         contexto = binding.getApplicationContext();
         canal = new MethodChannel(binding.getBinaryMessenger(), CANAL);
@@ -74,11 +263,17 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
     public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
         cerrarSesion();
         pararVolumen();
+        if (voz != null) {
+            voz.shutdown();
+            voz = null;
+            vozLista = false;
+        }
         if (canal != null) {
             canal.setMethodCallHandler(null);
             canal = null;
         }
         contexto = null;
+        actividad = null;
     }
 
     @Override
@@ -108,6 +303,25 @@ public class EpaRelojPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
             result.success("ok");
         } else if ("probar_voz".equals(call.method)) {
             probarVoz(call, result);
+        } else if ("notificar".equals(call.method)) {
+            try {
+                notificar((String) call.argument("titulo"), (String) call.argument("texto"), result);
+            } catch (Exception e) {
+                result.error("aviso", e.toString(), null);
+            }
+        } else if ("mic".equals(call.method)) {
+            try {
+                result.success(micReloj(Boolean.TRUE.equals(call.argument("activar"))));
+            } catch (Exception e) {
+                result.error("mic", e.toString(), null);
+            }
+        } else if ("hablar".equals(call.method)) {
+            try {
+                hablar((String) call.argument("texto"), result);
+            } catch (Exception e) {
+                esperaVoz = null;
+                result.error("voz", e.toString(), null);
+            }
         } else {
             result.notImplemented();
         }
